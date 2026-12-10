@@ -27,6 +27,7 @@ import {
   createSampleOrder,
   filterAndSortProducts,
   getRecommendedProducts,
+  sanitizeCartItems,
   formatINR,
 } from './utils/helpers';
 import Navbar from './components/Navbar';
@@ -48,6 +49,8 @@ const STORAGE_KEYS = {
   THEME: 'shopease_theme_v1',
   RECENT_PRODUCTS: 'shopease_recent_products_v1',
   RECENT_SEARCHES: 'shopease_recent_searches_v1',
+  STOCK_ADJUSTMENTS: 'shopease_stock_adj_v1',
+  PROMO_CODE: 'shopease_promo_v1',
 };
 
 /**
@@ -80,9 +83,35 @@ export default function App() {
     () => loadFromStorage(STORAGE_KEYS.THEME, 'light') === 'dark'
   );
 
-  // Persistent shopping cart, wishlist IDs, signed-in user profile, and discovery history
+  // Persistent inventory adjustments (units sold minus cancelled orders)
+  const [stockAdjustments, setStockAdjustments] = useState(() => {
+    const saved = loadFromStorage(STORAGE_KEYS.STOCK_ADJUSTMENTS, {});
+    return saved && typeof saved === 'object' && !Array.isArray(saved)
+      ? saved
+      : {};
+  });
+
+  const getAvailableStock = (product) => {
+    if (!product) return 0;
+    const deducted = Number(stockAdjustments[product.id]) || 0;
+    return Math.max(0, product.stock - deducted);
+  };
+
+  // Persistent shopping cart (sanitized against live catalog & stock), promo, wishlist, profile
   const [cartItems, setCartItems] = useState(() =>
-    loadFromStorage(STORAGE_KEYS.CART, [])
+    sanitizeCartItems(
+      loadFromStorage(STORAGE_KEYS.CART, []),
+      PRODUCTS,
+      (product) =>
+        Math.max(
+          0,
+          product.stock -
+            (Number(loadFromStorage(STORAGE_KEYS.STOCK_ADJUSTMENTS, {})[product.id]) || 0)
+        )
+    )
+  );
+  const [appliedPromo, setAppliedPromo] = useState(() =>
+    loadFromStorage(STORAGE_KEYS.PROMO_CODE, '')
   );
   const [wishlistIds, setWishlistIds] = useState(() =>
     loadFromStorage(STORAGE_KEYS.WISHLIST, [])
@@ -183,6 +212,28 @@ export default function App() {
     }
   }, [recentSearches]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEYS.STOCK_ADJUSTMENTS,
+        JSON.stringify(stockAdjustments)
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [stockAdjustments]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEYS.PROMO_CODE,
+        JSON.stringify(appliedPromo)
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [appliedPromo]);
+
   // Auto-dismiss toast notifications after 2.4 seconds
   useEffect(() => {
     if (!toastMessage) return;
@@ -232,6 +283,8 @@ export default function App() {
         onlyDeals,
         onlyInStock,
         sortBy,
+        getStock: (product) =>
+          Math.max(0, product.stock - (Number(stockAdjustments[product.id]) || 0)),
       }),
     [
       searchQuery,
@@ -241,6 +294,7 @@ export default function App() {
       onlyDeals,
       onlyInStock,
       sortBy,
+      stockAdjustments,
     ]
   );
 
@@ -300,16 +354,36 @@ export default function App() {
     });
   };
 
-  // Adds a product to cart or increments its quantity (capped at available stock)
+  // Adds a product to cart or increments its quantity (capped at live available stock)
   const handleAddToCart = (product, qty = 1, customMessage = '') => {
+    const liveStock = getAvailableStock(product);
+    if (liveStock <= 0) {
+      setToastMessage(`"${product.name}" is currently out of stock`);
+      return false;
+    }
+
+    const existing = cartItems.find((item) => item.id === product.id);
+    const currentQty = existing ? existing.quantity : 0;
+    const remaining = liveStock - currentQty;
+
+    if (remaining <= 0) {
+      setToastMessage(
+        `Maximum available stock (${liveStock}) already in cart`
+      );
+      return false;
+    }
+
+    const qtyToAdd = Math.min(remaining, Math.max(1, Math.floor(qty)));
+
     setCartItems((prev) => {
-      const existing = prev.find((item) => item.id === product.id);
-      if (existing) {
+      const match = prev.find((item) => item.id === product.id);
+      if (match) {
         return prev.map((item) =>
           item.id === product.id
             ? {
                 ...item,
-                quantity: Math.min(product.stock, item.quantity + qty),
+                stock: liveStock,
+                quantity: Math.min(liveStock, item.quantity + qtyToAdd),
               }
             : item
         );
@@ -321,19 +395,34 @@ export default function App() {
           name: product.name,
           category: product.category,
           price: product.price,
+          originalPrice: product.originalPrice,
           image: product.image,
-          stock: product.stock,
-          quantity: Math.min(product.stock, qty),
+          stock: liveStock,
+          quantity: qtyToAdd,
         },
       ];
     });
-    setToastMessage(customMessage || `Added "${product.name}" to cart`);
+
+    if (qty > remaining) {
+      setToastMessage(
+        `Added ${qtyToAdd} more of "${product.name}" (max stock ${liveStock})`
+      );
+    } else {
+      setToastMessage(customMessage || `Added "${product.name}" to cart`);
+    }
+    return true;
   };
 
   // Moves a saved item from the wishlist into the shopping cart
   const handleMoveToCart = (product) => {
-    handleAddToCart(product, 1, `Moved "${product.name}" to cart`);
-    setWishlistIds((prev) => prev.filter((id) => id !== product.id));
+    const added = handleAddToCart(
+      product,
+      1,
+      `Moved "${product.name}" to cart`
+    );
+    if (added) {
+      setWishlistIds((prev) => prev.filter((id) => id !== product.id));
+    }
   };
 
   // Updates cart item quantity; removes item if quantity drops to 0 or below
@@ -342,10 +431,26 @@ export default function App() {
       handleRemoveItem(productId);
       return;
     }
+    const catalogProduct = PRODUCTS.find((p) => p.id === productId);
+    const liveStock = catalogProduct
+      ? getAvailableStock(catalogProduct)
+      : nextQuantity;
+
+    if (liveStock <= 0) {
+      handleRemoveItem(productId);
+      setToastMessage('Item removed because it is out of stock');
+      return;
+    }
+
+    const clamped = Math.min(liveStock, Math.floor(nextQuantity));
+    if (nextQuantity > liveStock) {
+      setToastMessage(`Maximum available stock is ${liveStock}`);
+    }
+
     setCartItems((prev) =>
       prev.map((item) =>
         item.id === productId
-          ? { ...item, quantity: Math.min(item.stock, nextQuantity) }
+          ? { ...item, stock: liveStock, quantity: clamped }
           : item
       )
     );
@@ -356,10 +461,25 @@ export default function App() {
     setCartItems((prev) => prev.filter((item) => item.id !== productId));
   };
 
-  // Saves a newly placed order and clears the cart
+  // Clears all items and resets applied promo code
+  const handleClearCart = () => {
+    setCartItems([]);
+    setAppliedPromo('');
+    setToastMessage('Cart cleared');
+  };
+
+  // Saves a newly placed order, deducts inventory, and clears cart & promo
   const handlePlaceOrder = (newOrder) => {
     setOrders((prev) => [newOrder, ...prev]);
+    setStockAdjustments((prev) => {
+      const next = { ...prev };
+      for (const item of newOrder.items || []) {
+        next[item.id] = (Number(next[item.id]) || 0) + item.quantity;
+      }
+      return next;
+    });
     setCartItems([]);
+    setAppliedPromo('');
   };
 
   // Advances an order's delivery stage by 1 step for live demo presentations
@@ -385,25 +505,33 @@ export default function App() {
     setToastMessage('Delivery status updated!');
   };
 
-  // Cancels an order if it is still in "Order Placed" (0) or "Packed" (1) stage
+  // Cancels an order if it is still in "Order Placed" (0) or "Packed" (1) stage and restores stock
   const handleCancelOrder = (orderId) => {
     const nowIso = new Date().toISOString();
-    setOrders((prev) =>
-      prev.map((order) => {
-        if (
-          order.id !== orderId ||
-          order.cancelled ||
-          order.currentStageIndex > 1
-        ) {
-          return order;
-        }
-        return {
-          ...order,
-          cancelled: true,
-          cancelledAt: nowIso,
-        };
-      })
+    const targetOrder = orders.find(
+      (order) =>
+        order.id === orderId && !order.cancelled && order.currentStageIndex <= 1
     );
+    if (!targetOrder) return;
+
+    setOrders((prev) =>
+      prev.map((order) =>
+        order.id === orderId
+          ? {
+              ...order,
+              cancelled: true,
+              cancelledAt: nowIso,
+            }
+          : order
+      )
+    );
+    setStockAdjustments((prev) => {
+      const next = { ...prev };
+      for (const item of targetOrder.items || []) {
+        next[item.id] = Math.max(0, (Number(next[item.id]) || 0) - item.quantity);
+      }
+      return next;
+    });
     setToastMessage(`Order ${orderId} cancelled`);
   };
 
@@ -921,6 +1049,11 @@ export default function App() {
                   <ProductCard
                     key={product.id}
                     product={product}
+                    availableStock={getAvailableStock(product)}
+                    cartQuantity={
+                      cartItems.find((item) => item.id === product.id)
+                        ?.quantity || 0
+                    }
                     isWishlisted={wishlistIds.includes(product.id)}
                     onToggleWishlist={handleToggleWishlist}
                     onAddToCart={handleAddToCart}
@@ -981,6 +1114,15 @@ export default function App() {
       <ProductQuickViewModal
         key={quickViewProduct?.id || 'quickview-closed'}
         product={quickViewProduct}
+        availableStock={
+          quickViewProduct ? getAvailableStock(quickViewProduct) : 0
+        }
+        cartQuantity={
+          quickViewProduct
+            ? cartItems.find((item) => item.id === quickViewProduct.id)
+                ?.quantity || 0
+            : 0
+        }
         isWishlisted={
           quickViewProduct ? wishlistIds.includes(quickViewProduct.id) : false
         }
@@ -995,6 +1137,8 @@ export default function App() {
         isOpen={isWishlistOpen}
         onClose={() => setIsWishlistOpen(false)}
         wishlistProducts={wishlistProducts}
+        cartItems={cartItems}
+        getAvailableStock={getAvailableStock}
         onRemoveFromWishlist={handleToggleWishlist}
         onMoveToCart={handleMoveToCart}
       />
@@ -1004,6 +1148,14 @@ export default function App() {
         isOpen={isCartOpen}
         onClose={() => setIsCartOpen(false)}
         cartItems={cartItems}
+        appliedPromo={appliedPromo}
+        onApplyPromo={(code) => {
+          setAppliedPromo(code);
+          if (code) {
+            setToastMessage(`Promo code ${code} applied!`);
+          }
+        }}
+        onClearCart={handleClearCart}
         onUpdateQuantity={handleUpdateQuantity}
         onRemoveItem={handleRemoveItem}
         onProceedToCheckout={() => {
