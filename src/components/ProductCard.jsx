@@ -11,6 +11,8 @@ import { formatINR } from '../utils/helpers';
  */
 export default function ProductCard({
   product,
+  availableStock = product.stock,
+  cartQuantity = 0,
   isWishlisted,
   onToggleWishlist,
   onAddToCart,
@@ -25,13 +27,17 @@ export default function ProductCard({
       )
     : 0;
 
-  const isLowStock = product.stock <= 5;
+  const isOutOfStock = availableStock <= 0;
+  const isLowStock = !isOutOfStock && availableStock <= 5;
+  const isAtCartLimit = !isOutOfStock && cartQuantity >= availableStock;
 
   const handleAdd = (e) => {
     e.stopPropagation();
-    onAddToCart(product, 1);
-    setJustAdded(true);
-    setTimeout(() => setJustAdded(false), 1200);
+    const added = onAddToCart(product, 1);
+    if (added !== false) {
+      setJustAdded(true);
+      setTimeout(() => setJustAdded(false), 1200);
+    }
   };
 
   const handleWishlistClick = (e) => {
@@ -65,7 +71,9 @@ export default function ProductCard({
               product.category
             );
           }}
-          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+          className={`h-full w-full object-cover transition-transform duration-300 group-hover:scale-105 ${
+            isOutOfStock ? 'opacity-60 grayscale' : ''
+          }`}
         />
 
         {/* Top-Left -X% Discount Badge */}
@@ -102,18 +110,25 @@ export default function ProductCard({
           <span className="truncate text-[10px] font-semibold uppercase tracking-[0.08em] text-primary">
             {product.category}
           </span>
-          {isLowStock && (
-            <span className="shrink-0 rounded-[4px] bg-warning-container px-1.5 py-0.5 font-mono text-[10px] font-bold text-warning">
-              {product.stock} left
+          {isOutOfStock ? (
+            <span className="shrink-0 rounded-[4px] bg-error-container px-1.5 py-0.5 font-mono text-[10px] font-bold text-error">
+              Out of Stock
             </span>
-          )}
+          ) : isLowStock ? (
+            <span className="shrink-0 rounded-[4px] bg-warning-container px-1.5 py-0.5 font-mono text-[10px] font-bold text-warning">
+              {availableStock} left
+            </span>
+          ) : null}
         </div>
 
-        <h3
-          onClick={() => onQuickView(product)}
-          className="mt-1.5 cursor-pointer font-sans text-sm font-semibold leading-snug text-on-surface transition-colors hover:text-primary line-clamp-2 min-h-[2.5rem]"
-        >
-          {product.name}
+        <h3 className="mt-1.5 min-h-[2.5rem] font-sans text-sm font-semibold leading-snug text-on-surface">
+          <button
+            type="button"
+            onClick={() => onQuickView(product)}
+            className="line-clamp-2 text-left transition-colors hover:text-primary focus:outline-none focus-visible:underline"
+          >
+            {product.name}
+          </button>
         </h3>
 
         {/* Amber Star Rating */}
@@ -144,14 +159,21 @@ export default function ProductCard({
         {/* Full-Width Lagoon Teal Add to Cart Button */}
         <button
           type="button"
+          disabled={isOutOfStock || isAtCartLimit}
           onClick={handleAdd}
           className={`mt-3.5 flex w-full items-center justify-center gap-2 rounded-[8px] px-3.5 py-2.5 text-xs font-semibold transition active:scale-[0.98] ${
-            justAdded
-              ? 'bg-success text-white'
-              : 'bg-primary text-on-primary hover:bg-primary-hover'
+            isOutOfStock || isAtCartLimit
+              ? 'cursor-not-allowed bg-surface-container text-outline'
+              : justAdded
+                ? 'bg-success text-white'
+                : 'bg-primary text-on-primary hover:bg-primary-hover'
           }`}
         >
-          {justAdded ? (
+          {isOutOfStock ? (
+            'Out of Stock'
+          ) : isAtCartLimit ? (
+            `Max in Cart (${cartQuantity})`
+          ) : justAdded ? (
             <>
               <Check className="h-4 w-4" />
               Added to Cart

@@ -11,6 +11,8 @@ import {
   ShoppingCart,
   ArrowRight,
   FileText,
+  X,
+  Percent,
 } from 'lucide-react';
 import {
   PRODUCTS,
@@ -18,20 +20,31 @@ import {
   getProductFallbackImage,
 } from './data/products';
 import {
-  ORDER_STAGES,
   PRICE_RANGES,
+  RATING_FILTERS,
+  SORT_OPTIONS,
   createSampleOrder,
-  evaluateProductSearch,
+  filterAndSortProducts,
+  getRecommendedProducts,
+  sanitizeCartItems,
   formatINR,
 } from './utils/helpers';
+import {
+  upsertAddress,
+  removeAddressById,
+  setDefaultAddress,
+} from './utils/addresses';
+import { advanceOrderStageById, cancelOrderById } from './utils/orders';
 import Navbar from './components/Navbar';
 import ProductCard from './components/ProductCard';
 import ProductQuickViewModal from './components/ProductQuickViewModal';
+import ProductRecommendations from './components/ProductRecommendations';
 import CartDrawer from './components/CartDrawer';
 import WishlistDrawer from './components/WishlistDrawer';
 import CheckoutModal from './components/CheckoutModal';
 import ProfileModal from './components/ProfileModal';
 import OrderTracker from './components/OrderTracker';
+import InvoiceModal from './components/InvoiceModal';
 
 // localStorage keys for persisting user state across page refreshes
 const STORAGE_KEYS = {
@@ -40,6 +53,11 @@ const STORAGE_KEYS = {
   WISHLIST: 'shopease_wishlist_v1',
   USER: 'shopease_user_v1',
   THEME: 'shopease_theme_v1',
+  RECENT_PRODUCTS: 'shopease_recent_products_v1',
+  RECENT_SEARCHES: 'shopease_recent_searches_v1',
+  STOCK_ADJUSTMENTS: 'shopease_stock_adj_v1',
+  PROMO_CODE: 'shopease_promo_v1',
+  ADDRESSES: 'shopease_addresses_v1',
 };
 
 /**
@@ -58,26 +76,66 @@ export default function App() {
   // Active page view: 'store' (browse products) or 'orders' (delivery tracking)
   const [activeView, setActiveView] = useState('store');
 
-  // Storefront search, category filter, price range filter, and sort state
+  // Storefront search, category filter, price/rating/deals filters, and sort state
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [priceRangeId, setPriceRangeId] = useState('all');
-  const [sortBy, setSortBy] = useState('featured'); // 'featured' | 'price-asc' | 'price-desc'
+  const [minRating, setMinRating] = useState(0);
+  const [onlyDeals, setOnlyDeals] = useState(false);
+  const [onlyInStock, setOnlyInStock] = useState(false);
+  const [sortBy, setSortBy] = useState('featured');
 
   // Persistent theme mode ('light' or 'dark')
   const [isDark, setIsDark] = useState(
     () => loadFromStorage(STORAGE_KEYS.THEME, 'light') === 'dark'
   );
 
-  // Persistent shopping cart, wishlist IDs, and signed-in user profile
+  // Persistent inventory adjustments (units sold minus cancelled orders)
+  const [stockAdjustments, setStockAdjustments] = useState(() => {
+    const saved = loadFromStorage(STORAGE_KEYS.STOCK_ADJUSTMENTS, {});
+    return saved && typeof saved === 'object' && !Array.isArray(saved)
+      ? saved
+      : {};
+  });
+
+  const getAvailableStock = (product) => {
+    if (!product) return 0;
+    const deducted = Number(stockAdjustments[product.id]) || 0;
+    return Math.max(0, product.stock - deducted);
+  };
+
+  // Persistent shopping cart (sanitized against live catalog & stock), promo, wishlist, profile
   const [cartItems, setCartItems] = useState(() =>
-    loadFromStorage(STORAGE_KEYS.CART, [])
+    sanitizeCartItems(
+      loadFromStorage(STORAGE_KEYS.CART, []),
+      PRODUCTS,
+      (product) =>
+        Math.max(
+          0,
+          product.stock -
+            (Number(loadFromStorage(STORAGE_KEYS.STOCK_ADJUSTMENTS, {})[product.id]) || 0)
+        )
+    )
+  );
+  const [appliedPromo, setAppliedPromo] = useState(() =>
+    loadFromStorage(STORAGE_KEYS.PROMO_CODE, '')
   );
   const [wishlistIds, setWishlistIds] = useState(() =>
     loadFromStorage(STORAGE_KEYS.WISHLIST, [])
   );
   const [userProfile, setUserProfile] = useState(() =>
     loadFromStorage(STORAGE_KEYS.USER, null)
+  );
+  const [savedAddresses, setSavedAddresses] = useState(() => {
+    const saved = loadFromStorage(STORAGE_KEYS.ADDRESSES, []);
+    return Array.isArray(saved) ? saved : [];
+  });
+  const [confirmationInvoiceOrder, setConfirmationInvoiceOrder] = useState(null);
+  const [recentProductIds, setRecentProductIds] = useState(() =>
+    loadFromStorage(STORAGE_KEYS.RECENT_PRODUCTS, [])
+  );
+  const [recentSearches, setRecentSearches] = useState(() =>
+    loadFromStorage(STORAGE_KEYS.RECENT_SEARCHES, [])
   );
 
   // Persistent order history; pre-loads 1 sample order on first visit so My Orders isn't empty
@@ -111,7 +169,7 @@ export default function App() {
     }
   }, [isDark]);
 
-  // Sync cart, wishlist, user profile, and orders to localStorage
+  // Sync cart, wishlist, user profile, orders, and discovery history to localStorage
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEYS.CART, JSON.stringify(cartItems));
@@ -143,6 +201,61 @@ export default function App() {
       // Ignore storage quota errors
     }
   }, [orders]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEYS.RECENT_PRODUCTS,
+        JSON.stringify(recentProductIds)
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [recentProductIds]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEYS.RECENT_SEARCHES,
+        JSON.stringify(recentSearches)
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [recentSearches]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEYS.STOCK_ADJUSTMENTS,
+        JSON.stringify(stockAdjustments)
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [stockAdjustments]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEYS.PROMO_CODE,
+        JSON.stringify(appliedPromo)
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [appliedPromo]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEYS.ADDRESSES,
+        JSON.stringify(savedAddresses)
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [savedAddresses]);
 
   // Auto-dismiss toast notifications after 2.4 seconds
   useEffect(() => {
@@ -182,60 +295,68 @@ export default function App() {
     });
   }, []);
 
-  // Filter products by category, price range & typo-tolerant keyword search, then rank/sort
-  const { filteredProducts, hasOnlyFuzzyMatches } = useMemo(() => {
-    const trimmedQuery = searchQuery.trim();
-    const activePriceRange =
-      PRICE_RANGES.find((range) => range.id === priceRangeId) ||
-      PRICE_RANGES[0];
+  // Filter products by category, price range, rating, deals, stock & keyword search
+  const { filteredProducts, hasOnlyFuzzyMatches } = useMemo(
+    () =>
+      filterAndSortProducts(PRODUCTS, {
+        searchQuery,
+        selectedCategory,
+        priceRangeId,
+        minRating,
+        onlyDeals,
+        onlyInStock,
+        sortBy,
+        getStock: (product) =>
+          Math.max(0, product.stock - (Number(stockAdjustments[product.id]) || 0)),
+      }),
+    [
+      searchQuery,
+      selectedCategory,
+      priceRangeId,
+      minRating,
+      onlyDeals,
+      onlyInStock,
+      sortBy,
+      stockAdjustments,
+    ]
+  );
 
-    const matchedEntries = [];
+  // Personalized storefront recommendations seeded by cart, wishlist, and recently viewed items
+  const recommendedProducts = useMemo(() => {
+    const seedIds = Array.from(
+      new Set([
+        ...cartItems.map((i) => i.id),
+        ...wishlistIds,
+        ...recentProductIds,
+      ])
+    );
+    const seedProducts = PRODUCTS.filter((p) => seedIds.includes(p.id));
+    return getRecommendedProducts(PRODUCTS, {
+      seedProducts,
+      excludeIds: cartItems.map((i) => i.id),
+      limit: 4,
+    });
+  }, [cartItems, wishlistIds, recentProductIds]);
 
-    for (const product of PRODUCTS) {
-      const matchesCategory =
-        selectedCategory === 'All' || product.category === selectedCategory;
-      if (!matchesCategory) continue;
-
-      const matchesPrice =
-        product.price >= activePriceRange.min &&
-        product.price <= activePriceRange.max;
-      if (!matchesPrice) continue;
-
-      const searchEval = evaluateProductSearch(product, trimmedQuery);
-      if (searchEval.matched) {
-        matchedEntries.push({
-          product,
-          score: searchEval.score,
-          usedFuzzy: searchEval.usedFuzzy,
-        });
-      }
-    }
-
-    if (sortBy === 'price-asc') {
-      matchedEntries.sort((a, b) => a.product.price - b.product.price);
-    } else if (sortBy === 'price-desc') {
-      matchedEntries.sort((a, b) => b.product.price - a.product.price);
-    } else if (trimmedQuery) {
-      // Rank exact/title/keyword matches ahead of fuzzy matches on "Featured"
-      matchedEntries.sort((a, b) => b.score - a.score);
-    }
-
-    const fuzzyOnly =
-      Boolean(trimmedQuery) &&
-      matchedEntries.length > 0 &&
-      matchedEntries.every((entry) => entry.usedFuzzy);
-
-    return {
-      filteredProducts: matchedEntries.map((entry) => entry.product),
-      hasOnlyFuzzyMatches: fuzzyOnly,
-    };
-  }, [searchQuery, selectedCategory, priceRangeId, sortBy]);
-
-  // Updates search query and auto-switches category to "All" so results aren't hidden by a previous filter
   const handleSearchChange = (value) => {
     setSearchQuery(value);
-    if (value.trim() && selectedCategory !== 'All') {
-      setSelectedCategory('All');
+  };
+
+  const handleCommitSearch = (term) => {
+    const clean = String(term || '').trim();
+    if (!clean) return;
+    setRecentSearches((prev) => [
+      clean,
+      ...prev.filter((item) => item.toLowerCase() !== clean.toLowerCase()),
+    ].slice(0, 6));
+  };
+
+  const handleOpenQuickView = (product) => {
+    setQuickViewProduct(product);
+    if (product?.id) {
+      setRecentProductIds((prev) =>
+        [product.id, ...prev.filter((id) => id !== product.id)].slice(0, 8)
+      );
     }
   };
 
@@ -256,16 +377,36 @@ export default function App() {
     });
   };
 
-  // Adds a product to cart or increments its quantity (capped at available stock)
+  // Adds a product to cart or increments its quantity (capped at live available stock)
   const handleAddToCart = (product, qty = 1, customMessage = '') => {
+    const liveStock = getAvailableStock(product);
+    if (liveStock <= 0) {
+      setToastMessage(`"${product.name}" is currently out of stock`);
+      return false;
+    }
+
+    const existing = cartItems.find((item) => item.id === product.id);
+    const currentQty = existing ? existing.quantity : 0;
+    const remaining = liveStock - currentQty;
+
+    if (remaining <= 0) {
+      setToastMessage(
+        `Maximum available stock (${liveStock}) already in cart`
+      );
+      return false;
+    }
+
+    const qtyToAdd = Math.min(remaining, Math.max(1, Math.floor(qty)));
+
     setCartItems((prev) => {
-      const existing = prev.find((item) => item.id === product.id);
-      if (existing) {
+      const match = prev.find((item) => item.id === product.id);
+      if (match) {
         return prev.map((item) =>
           item.id === product.id
             ? {
                 ...item,
-                quantity: Math.min(product.stock, item.quantity + qty),
+                stock: liveStock,
+                quantity: Math.min(liveStock, item.quantity + qtyToAdd),
               }
             : item
         );
@@ -277,19 +418,34 @@ export default function App() {
           name: product.name,
           category: product.category,
           price: product.price,
+          originalPrice: product.originalPrice,
           image: product.image,
-          stock: product.stock,
-          quantity: Math.min(product.stock, qty),
+          stock: liveStock,
+          quantity: qtyToAdd,
         },
       ];
     });
-    setToastMessage(customMessage || `Added "${product.name}" to cart`);
+
+    if (qty > remaining) {
+      setToastMessage(
+        `Added ${qtyToAdd} more of "${product.name}" (max stock ${liveStock})`
+      );
+    } else {
+      setToastMessage(customMessage || `Added "${product.name}" to cart`);
+    }
+    return true;
   };
 
   // Moves a saved item from the wishlist into the shopping cart
   const handleMoveToCart = (product) => {
-    handleAddToCart(product, 1, `Moved "${product.name}" to cart`);
-    setWishlistIds((prev) => prev.filter((id) => id !== product.id));
+    const added = handleAddToCart(
+      product,
+      1,
+      `Moved "${product.name}" to cart`
+    );
+    if (added) {
+      setWishlistIds((prev) => prev.filter((id) => id !== product.id));
+    }
   };
 
   // Updates cart item quantity; removes item if quantity drops to 0 or below
@@ -298,10 +454,26 @@ export default function App() {
       handleRemoveItem(productId);
       return;
     }
+    const catalogProduct = PRODUCTS.find((p) => p.id === productId);
+    const liveStock = catalogProduct
+      ? getAvailableStock(catalogProduct)
+      : nextQuantity;
+
+    if (liveStock <= 0) {
+      handleRemoveItem(productId);
+      setToastMessage('Item removed because it is out of stock');
+      return;
+    }
+
+    const clamped = Math.min(liveStock, Math.floor(nextQuantity));
+    if (nextQuantity > liveStock) {
+      setToastMessage(`Maximum available stock is ${liveStock}`);
+    }
+
     setCartItems((prev) =>
       prev.map((item) =>
         item.id === productId
-          ? { ...item, quantity: Math.min(item.stock, nextQuantity) }
+          ? { ...item, stock: liveStock, quantity: clamped }
           : item
       )
     );
@@ -312,55 +484,71 @@ export default function App() {
     setCartItems((prev) => prev.filter((item) => item.id !== productId));
   };
 
-  // Saves a newly placed order and clears the cart
+  // Clears all items and resets applied promo code
+  const handleClearCart = () => {
+    setCartItems([]);
+    setAppliedPromo('');
+    setToastMessage('Cart cleared');
+  };
+
+  // Saves a newly placed order, deducts inventory, and clears cart & promo
   const handlePlaceOrder = (newOrder) => {
     setOrders((prev) => [newOrder, ...prev]);
+    setStockAdjustments((prev) => {
+      const next = { ...prev };
+      for (const item of newOrder.items || []) {
+        next[item.id] = (Number(next[item.id]) || 0) + item.quantity;
+      }
+      return next;
+    });
     setCartItems([]);
+    setAppliedPromo('');
   };
 
   // Advances an order's delivery stage by 1 step for live demo presentations
   const handleAdvanceOrderStage = (orderId) => {
-    const nowIso = new Date().toISOString();
-    setOrders((prev) =>
-      prev.map((order) => {
-        if (order.id !== orderId || order.cancelled) return order;
-        const maxIndex = ORDER_STAGES.length - 1;
-        if (order.currentStageIndex >= maxIndex) return order;
-
-        const nextIndex = order.currentStageIndex + 1;
-        return {
-          ...order,
-          currentStageIndex: nextIndex,
-          stageTimestamps: {
-            ...order.stageTimestamps,
-            [nextIndex]: nowIso,
-          },
-        };
-      })
-    );
+    const result = advanceOrderStageById(orders, orderId);
+    if (!result.updated) return;
+    setOrders(result.orders);
     setToastMessage('Delivery status updated!');
   };
 
-  // Cancels an order if it is still in "Order Placed" (0) or "Packed" (1) stage
-  const handleCancelOrder = (orderId) => {
-    const nowIso = new Date().toISOString();
-    setOrders((prev) =>
-      prev.map((order) => {
-        if (
-          order.id !== orderId ||
-          order.cancelled ||
-          order.currentStageIndex > 1
-        ) {
-          return order;
-        }
-        return {
-          ...order,
-          cancelled: true,
-          cancelledAt: nowIso,
-        };
-      })
-    );
+  // Cancels an order with a reason if still in Placed/Packed stage and restores stock
+  const handleCancelOrder = (orderId, reason) => {
+    const result = cancelOrderById(orders, orderId, reason);
+    if (!result.cancelledOrder) return;
+    setOrders(result.orders);
+    setStockAdjustments((prev) => {
+      const next = { ...prev };
+      for (const item of result.cancelledOrder.items || []) {
+        next[item.id] = Math.max(0, (Number(next[item.id]) || 0) - item.quantity);
+      }
+      return next;
+    });
     setToastMessage(`Order ${orderId} cancelled`);
+  };
+
+  // Re-adds items from a previous order into the cart respecting live stock
+  const handleReorder = (order) => {
+    let addedCount = 0;
+    for (const orderItem of order.items || []) {
+      const product = PRODUCTS.find((p) => p.id === orderItem.id);
+      if (!product) continue;
+      const liveStock = getAvailableStock(product);
+      if (liveStock <= 0) continue;
+      const inCart =
+        cartItems.find((item) => item.id === product.id)?.quantity || 0;
+      const remaining = liveStock - inCart;
+      if (remaining <= 0) continue;
+      handleAddToCart(product, Math.min(remaining, orderItem.quantity));
+      addedCount += 1;
+    }
+    if (addedCount > 0) {
+      setIsCartOpen(true);
+      setToastMessage(`Added ${addedCount} item(s) from ${order.id} to cart`);
+    } else {
+      setToastMessage('Items from this order are currently unavailable or maxed in cart');
+    }
   };
 
   // Resets all storefront filters at once
@@ -368,8 +556,19 @@ export default function App() {
     setSearchQuery('');
     setSelectedCategory('All');
     setPriceRangeId('all');
+    setMinRating(0);
+    setOnlyDeals(false);
+    setOnlyInStock(false);
     setSortBy('featured');
   };
+
+  const hasActiveFilters =
+    Boolean(searchQuery.trim()) ||
+    selectedCategory !== 'All' ||
+    priceRangeId !== 'all' ||
+    minRating > 0 ||
+    onlyDeals ||
+    onlyInStock;
 
   const spotlightDiscount = spotlightProduct?.originalPrice
     ? Math.round(
@@ -387,6 +586,8 @@ export default function App() {
         onViewChange={setActiveView}
         searchQuery={searchQuery}
         onSearchChange={handleSearchChange}
+        onCommitSearch={handleCommitSearch}
+        recentSearches={recentSearches}
         categories={CATEGORIES}
         selectedCategory={selectedCategory}
         onSelectCategory={setSelectedCategory}
@@ -408,6 +609,7 @@ export default function App() {
             orders={orders}
             onAdvanceStage={handleAdvanceOrderStage}
             onCancelOrder={handleCancelOrder}
+            onReorder={handleReorder}
             onBackToStore={() => setActiveView('store')}
           />
         ) : (
@@ -486,13 +688,13 @@ export default function App() {
 
                       <div className="flex flex-col gap-4 sm:flex-row lg:flex-col xl:flex-row">
                         <div
-                          onClick={() => setQuickViewProduct(spotlightProduct)}
+                          onClick={() => handleOpenQuickView(spotlightProduct)}
                           role="button"
                           tabIndex={0}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter' || e.key === ' ') {
                               e.preventDefault();
-                              setQuickViewProduct(spotlightProduct);
+                              handleOpenQuickView(spotlightProduct);
                             }
                           }}
                           className="relative aspect-square w-full shrink-0 overflow-hidden rounded-[8px] border border-outline-variant bg-surface-low sm:w-36 lg:w-full xl:w-36"
@@ -516,13 +718,16 @@ export default function App() {
                             <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-on-surface-variant">
                               {spotlightProduct.category}
                             </span>
-                            <h2
-                              onClick={() =>
-                                setQuickViewProduct(spotlightProduct)
-                              }
-                              className="font-display mt-1 cursor-pointer text-base font-bold leading-snug text-on-surface hover:text-primary line-clamp-2"
-                            >
-                              {spotlightProduct.name}
+                            <h2 className="font-display mt-1 text-base font-bold leading-snug text-on-surface">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleOpenQuickView(spotlightProduct)
+                                }
+                                className="line-clamp-2 text-left hover:text-primary focus:outline-none focus-visible:underline"
+                              >
+                                {spotlightProduct.name}
+                              </button>
                             </h2>
                             <div className="mt-1.5 flex items-center gap-1.5">
                               <Star className="h-3.5 w-3.5 fill-accent text-accent" />
@@ -561,7 +766,7 @@ export default function App() {
                               <button
                                 type="button"
                                 onClick={() =>
-                                  setQuickViewProduct(spotlightProduct)
+                                  handleOpenQuickView(spotlightProduct)
                                 }
                                 className="rounded-[8px] border border-outline-variant bg-surface-low px-3 py-2 text-xs font-semibold text-on-surface transition hover:bg-surface-container"
                               >
@@ -640,56 +845,178 @@ export default function App() {
             {/* Parchment Filter & Sort Bar */}
             <section
               id="catalog"
-              className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-outline-variant bg-surface-low/80 px-4 py-3"
+              aria-label="Catalog filters and sorting"
+              className="mt-6 space-y-3 rounded-[12px] border border-outline-variant bg-surface-low/80 px-4 py-3.5"
             >
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-mono text-xs text-on-surface-variant">
-                  Showing{' '}
-                  <strong className="text-on-surface">
-                    {filteredProducts.length}
-                  </strong>{' '}
-                  {filteredProducts.length === 1 ? 'product' : 'products'}
-                </span>
-                {selectedCategory !== 'All' && (
-                  <span className="rounded-[4px] bg-primary-container px-2 py-0.5 text-[11px] font-semibold text-on-primary-container">
-                    {selectedCategory}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-xs text-on-surface-variant">
+                    Showing{' '}
+                    <strong className="text-on-surface">
+                      {filteredProducts.length}
+                    </strong>{' '}
+                    {filteredProducts.length === 1 ? 'product' : 'products'}
                   </span>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2.5">
-                {/* Price Range Filter */}
-                <div className="relative flex items-center">
-                  <SlidersHorizontal className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-outline" />
-                  <select
-                    value={priceRangeId}
-                    onChange={(e) => setPriceRangeId(e.target.value)}
-                    aria-label="Filter products by price range"
-                    className="rounded-[8px] border border-outline-variant bg-surface-lowest py-2 pl-8 pr-7 text-xs font-semibold text-on-surface focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-                  >
-                    {PRICE_RANGES.map((range) => (
-                      <option key={range.id} value={range.id}>
-                        {range.label}
-                      </option>
-                    ))}
-                  </select>
                 </div>
 
-                {/* Price Sort Control */}
-                <div className="relative flex items-center">
-                  <ArrowUpDown className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-outline" />
-                  <select
-                    value={sortBy}
-                    onChange={(e) => setSortBy(e.target.value)}
-                    aria-label="Sort products by price"
-                    className="rounded-[8px] border border-outline-variant bg-surface-lowest py-2 pl-8 pr-7 text-xs font-semibold text-on-surface focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                <div className="flex flex-wrap items-center gap-2">
+                  {/* Deals Filter Toggle */}
+                  <button
+                    type="button"
+                    aria-pressed={onlyDeals}
+                    onClick={() => setOnlyDeals((prev) => !prev)}
+                    className={`inline-flex items-center gap-1.5 rounded-[8px] border px-3 py-2 text-xs font-semibold transition ${
+                      onlyDeals
+                        ? 'border-error bg-error-container text-error'
+                        : 'border-outline-variant bg-surface-lowest text-on-surface hover:bg-surface-container'
+                    }`}
                   >
-                    <option value="featured">Sort: Featured</option>
-                    <option value="price-asc">Price: Low to High</option>
-                    <option value="price-desc">Price: High to Low</option>
-                  </select>
+                    <Percent className="h-3.5 w-3.5" />
+                    25%+ Off Deals
+                  </button>
+
+                  {/* In-Stock Toggle */}
+                  <button
+                    type="button"
+                    aria-pressed={onlyInStock}
+                    onClick={() => setOnlyInStock((prev) => !prev)}
+                    className={`inline-flex items-center gap-1.5 rounded-[8px] border px-3 py-2 text-xs font-semibold transition ${
+                      onlyInStock
+                        ? 'border-primary bg-primary-container text-on-primary-container'
+                        : 'border-outline-variant bg-surface-lowest text-on-surface hover:bg-surface-container'
+                    }`}
+                  >
+                    In Stock Only
+                  </button>
+
+                  {/* Rating Filter */}
+                  <div className="relative flex items-center">
+                    <Star className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-accent" />
+                    <select
+                      value={String(minRating)}
+                      onChange={(e) => setMinRating(Number(e.target.value))}
+                      aria-label="Filter products by minimum rating"
+                      className="rounded-[8px] border border-outline-variant bg-surface-lowest py-2 pl-8 pr-7 text-xs font-semibold text-on-surface focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                    >
+                      {RATING_FILTERS.map((ratingOpt) => (
+                        <option key={ratingOpt.id} value={ratingOpt.min}>
+                          {ratingOpt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Price Range Filter */}
+                  <div className="relative flex items-center">
+                    <SlidersHorizontal className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-outline" />
+                    <select
+                      value={priceRangeId}
+                      onChange={(e) => setPriceRangeId(e.target.value)}
+                      aria-label="Filter products by price range"
+                      className="rounded-[8px] border border-outline-variant bg-surface-lowest py-2 pl-8 pr-7 text-xs font-semibold text-on-surface focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                    >
+                      {PRICE_RANGES.map((range) => (
+                        <option key={range.id} value={range.id}>
+                          {range.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Sort Control */}
+                  <div className="relative flex items-center">
+                    <ArrowUpDown className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-outline" />
+                    <select
+                      value={sortBy}
+                      onChange={(e) => setSortBy(e.target.value)}
+                      aria-label="Sort products"
+                      className="rounded-[8px] border border-outline-variant bg-surface-lowest py-2 pl-8 pr-7 text-xs font-semibold text-on-surface focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                    >
+                      {SORT_OPTIONS.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
               </div>
+
+              {/* Active Filter Pills */}
+              {hasActiveFilters && (
+                <div className="flex flex-wrap items-center gap-2 border-t border-outline-variant/60 pt-2.5">
+                  <span className="text-[11px] font-semibold text-on-surface-variant">
+                    Active:
+                  </span>
+                  {selectedCategory !== 'All' && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedCategory('All')}
+                      className="inline-flex items-center gap-1 rounded-full bg-primary-container px-2.5 py-0.5 text-[11px] font-semibold text-on-primary-container hover:opacity-85"
+                    >
+                      {selectedCategory}
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                  {priceRangeId !== 'all' && (
+                    <button
+                      type="button"
+                      onClick={() => setPriceRangeId('all')}
+                      className="inline-flex items-center gap-1 rounded-full bg-primary-container px-2.5 py-0.5 text-[11px] font-semibold text-on-primary-container hover:opacity-85"
+                    >
+                      {PRICE_RANGES.find((r) => r.id === priceRangeId)?.label}
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                  {minRating > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setMinRating(0)}
+                      className="inline-flex items-center gap-1 rounded-full bg-accent-container px-2.5 py-0.5 text-[11px] font-semibold text-on-accent-container hover:opacity-85"
+                    >
+                      {minRating}★ &amp; above
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                  {onlyDeals && (
+                    <button
+                      type="button"
+                      onClick={() => setOnlyDeals(false)}
+                      className="inline-flex items-center gap-1 rounded-full bg-error-container px-2.5 py-0.5 text-[11px] font-semibold text-error hover:opacity-85"
+                    >
+                      25%+ Off
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                  {onlyInStock && (
+                    <button
+                      type="button"
+                      onClick={() => setOnlyInStock(false)}
+                      className="inline-flex items-center gap-1 rounded-full bg-success-container px-2.5 py-0.5 text-[11px] font-semibold text-success hover:opacity-85"
+                    >
+                      In Stock
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                  {searchQuery.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="inline-flex items-center gap-1 rounded-full bg-surface-container px-2.5 py-0.5 text-[11px] font-semibold text-on-surface hover:opacity-85"
+                    >
+                      &ldquo;{searchQuery.trim()}&rdquo;
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleResetFilters}
+                    className="ml-auto text-[11px] font-bold text-primary hover:underline"
+                  >
+                    Clear all
+                  </button>
+                </div>
+              )}
             </section>
 
             {/* Subtle typo-correction notice when results were only matched via fuzzy search */}
@@ -739,14 +1066,34 @@ export default function App() {
                   <ProductCard
                     key={product.id}
                     product={product}
+                    availableStock={getAvailableStock(product)}
+                    cartQuantity={
+                      cartItems.find((item) => item.id === product.id)
+                        ?.quantity || 0
+                    }
                     isWishlisted={wishlistIds.includes(product.id)}
                     onToggleWishlist={handleToggleWishlist}
                     onAddToCart={handleAddToCart}
-                    onQuickView={setQuickViewProduct}
+                    onQuickView={handleOpenQuickView}
                   />
                 ))}
               </section>
             )}
+
+            {/* Personalized Storefront Recommendations */}
+            <ProductRecommendations
+              title={
+                cartItems.length > 0 ||
+                wishlistIds.length > 0 ||
+                recentProductIds.length > 0
+                  ? 'Recommended for You'
+                  : 'Customer Favorites'
+              }
+              subtitle="Tailored picks based on your browsing, wishlist, and bag"
+              products={recommendedProducts}
+              onSelectProduct={handleOpenQuickView}
+              onAddToCart={handleAddToCart}
+            />
           </div>
         )}
       </main>
@@ -784,12 +1131,22 @@ export default function App() {
       <ProductQuickViewModal
         key={quickViewProduct?.id || 'quickview-closed'}
         product={quickViewProduct}
+        availableStock={
+          quickViewProduct ? getAvailableStock(quickViewProduct) : 0
+        }
+        cartQuantity={
+          quickViewProduct
+            ? cartItems.find((item) => item.id === quickViewProduct.id)
+                ?.quantity || 0
+            : 0
+        }
         isWishlisted={
           quickViewProduct ? wishlistIds.includes(quickViewProduct.id) : false
         }
         onToggleWishlist={handleToggleWishlist}
         onClose={() => setQuickViewProduct(null)}
         onAddToCart={handleAddToCart}
+        onSelectProduct={handleOpenQuickView}
       />
 
       {/* Slide-Over Wishlist Drawer */}
@@ -797,6 +1154,8 @@ export default function App() {
         isOpen={isWishlistOpen}
         onClose={() => setIsWishlistOpen(false)}
         wishlistProducts={wishlistProducts}
+        cartItems={cartItems}
+        getAvailableStock={getAvailableStock}
         onRemoveFromWishlist={handleToggleWishlist}
         onMoveToCart={handleMoveToCart}
       />
@@ -806,6 +1165,14 @@ export default function App() {
         isOpen={isCartOpen}
         onClose={() => setIsCartOpen(false)}
         cartItems={cartItems}
+        appliedPromo={appliedPromo}
+        onApplyPromo={(code) => {
+          setAppliedPromo(code);
+          if (code) {
+            setToastMessage(`Promo code ${code} applied!`);
+          }
+        }}
+        onClearCart={handleClearCart}
         onUpdateQuantity={handleUpdateQuantity}
         onRemoveItem={handleRemoveItem}
         onProceedToCheckout={() => {
@@ -819,6 +1186,7 @@ export default function App() {
         <ProfileModal
           onClose={() => setIsProfileOpen(false)}
           userProfile={userProfile}
+          savedAddresses={savedAddresses}
           onSaveProfile={(profile) => {
             setUserProfile(profile);
             setToastMessage(
@@ -829,6 +1197,18 @@ export default function App() {
             setUserProfile(null);
             setToastMessage('Signed out of ShopEase profile');
           }}
+          onSaveAddress={(entry) => {
+            setSavedAddresses((prev) => upsertAddress(prev, entry));
+            setToastMessage(`Saved "${entry.label}" address`);
+          }}
+          onDeleteAddress={(id) => {
+            setSavedAddresses((prev) => removeAddressById(prev, id));
+            setToastMessage('Address removed');
+          }}
+          onSetDefaultAddress={(id) => {
+            setSavedAddresses((prev) => setDefaultAddress(prev, id));
+            setToastMessage('Default address updated');
+          }}
         />
       )}
 
@@ -838,14 +1218,30 @@ export default function App() {
           isOpen={isCheckoutOpen}
           onClose={() => setIsCheckoutOpen(false)}
           cartItems={cartItems}
+          appliedPromo={appliedPromo}
           userProfile={userProfile}
+          savedAddresses={savedAddresses}
+          existingOrders={orders}
+          onSaveAddress={(entry) =>
+            setSavedAddresses((prev) => upsertAddress(prev, entry))
+          }
           onPlaceOrder={handlePlaceOrder}
           onTrackOrder={() => {
             setIsCheckoutOpen(false);
             setActiveView('orders');
           }}
+          onViewInvoice={(order) => {
+            setIsCheckoutOpen(false);
+            setConfirmationInvoiceOrder(order);
+          }}
         />
       )}
+
+      {/* Printable Tax Invoice Modal triggered from Checkout Confirmation */}
+      <InvoiceModal
+        order={confirmationInvoiceOrder}
+        onClose={() => setConfirmationInvoiceOrder(null)}
+      />
 
       {/* Toast Notification Pill */}
       {toastMessage && (

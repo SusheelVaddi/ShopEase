@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   ShoppingBag,
   ShoppingCart,
@@ -10,6 +11,8 @@ import {
   Moon,
   Truck,
 } from 'lucide-react';
+
+const QUICK_SEARCH_TERMS = ['Headphones', 'F1', 'Keyboard', 'Coffee', 'Backpack', 'Yoga'];
 
 /**
  * Computes 1–2 uppercase initials from a user's full name for the profile avatar pill.
@@ -24,16 +27,93 @@ function getInitials(fullName) {
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
 
+function SearchField({
+  value,
+  onChange,
+  onCommitSearch,
+  recentSearches,
+  ariaLabel,
+  inputClassName,
+}) {
+  const [isFocused, setIsFocused] = useState(false);
+
+  const suggestions =
+    Array.isArray(recentSearches) && recentSearches.length > 0
+      ? recentSearches
+      : QUICK_SEARCH_TERMS;
+
+  const showSuggestions = isFocused && !value.trim() && suggestions.length > 0;
+
+  return (
+    <div className="relative w-full">
+      <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-outline" />
+      <input
+        type="text"
+        value={value}
+        onFocus={() => setIsFocused(true)}
+        onBlur={() => setTimeout(() => setIsFocused(false), 150)}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && value.trim() && onCommitSearch) {
+            onCommitSearch(value.trim());
+            setIsFocused(false);
+          }
+        }}
+        placeholder="Search headphones, F1 toys, bags, books..."
+        aria-label={ariaLabel}
+        className={inputClassName}
+      />
+      {value && (
+        <button
+          type="button"
+          onClick={() => onChange('')}
+          aria-label="Clear search"
+          className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-1 text-outline transition hover:bg-surface-container hover:text-on-surface"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      )}
+
+      {showSuggestions && (
+        <div className="absolute left-0 right-0 top-full z-30 mt-1.5 rounded-[12px] border border-outline-variant bg-surface-lowest p-3 shadow-lg">
+          <p className="mb-2 text-[10px] font-bold uppercase tracking-[0.08em] text-outline">
+            {recentSearches?.length > 0 ? 'Recent Searches' : 'Popular Searches'}
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {suggestions.map((term) => (
+              <button
+                key={term}
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  onChange(term);
+                  if (onCommitSearch) onCommitSearch(term);
+                  setIsFocused(false);
+                }}
+                className="rounded-full border border-outline-variant bg-surface-low px-2.5 py-1 text-xs font-medium text-on-surface transition hover:border-primary hover:bg-primary-container hover:text-on-primary-container"
+              >
+                {term}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /**
  * Global sticky navigation bar matching the Stitch Warm Parchment + Lagoon Teal design.
- * Includes pill-shaped fuzzy search, dark mode toggle, Orders, Wishlist badge, Cart badge,
- * User Profile initials pill, and a secondary dynamic category strip.
+ * Includes pill-shaped fuzzy search with quick suggestions, dark mode toggle, Orders,
+ * Wishlist badge, Cart badge, User Profile initials pill, and a secondary category strip.
  */
 export default function Navbar({
   activeView,
   onViewChange,
   searchQuery,
   onSearchChange,
+  onCommitSearch,
+  recentSearches,
   categories,
   selectedCategory,
   onSelectCategory,
@@ -84,32 +164,19 @@ export default function Navbar({
           {/* Center: Pill-Shaped Fuzzy Search Bar (Desktop) */}
           {activeView === 'store' && (
             <div className="hidden lg:flex flex-1 max-w-lg mx-3">
-              <div className="relative w-full">
-                <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-outline" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => onSearchChange(e.target.value)}
-                  placeholder="Search headphones, F1 toys, bags, books..."
-                  aria-label="Search products"
-                  className="w-full rounded-full border border-outline-variant bg-surface-low py-2 pl-10 pr-10 text-sm text-on-surface placeholder:text-outline transition focus:border-primary focus:bg-surface-lowest focus:outline-none focus:ring-2 focus:ring-primary/20"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => onSearchChange('')}
-                    aria-label="Clear search"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-1 text-outline transition hover:bg-surface-container hover:text-on-surface"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
+              <SearchField
+                value={searchQuery}
+                onChange={onSearchChange}
+                onCommitSearch={onCommitSearch}
+                recentSearches={recentSearches}
+                ariaLabel="Search products"
+                inputClassName="w-full rounded-full border border-outline-variant bg-surface-low py-2 pl-10 pr-10 text-sm text-on-surface placeholder:text-outline transition focus:border-primary focus:bg-surface-lowest focus:outline-none focus:ring-2 focus:ring-primary/20"
+              />
             </div>
           )}
 
           {/* Right: Action Cluster */}
-          <nav className="flex items-center gap-1.5 sm:gap-2">
+          <nav className="flex items-center gap-1.5 sm:gap-2" aria-label="Primary actions">
             {/* Dark Mode Toggle */}
             <button
               type="button"
@@ -130,6 +197,7 @@ export default function Navbar({
               type="button"
               onClick={() => onViewChange(activeView === 'orders' ? 'store' : 'orders')}
               aria-label="My Orders"
+              aria-current={activeView === 'orders' ? 'page' : undefined}
               className={`inline-flex items-center gap-1.5 rounded-[8px] border px-2.5 py-2 text-xs font-semibold transition sm:px-3 ${
                 activeView === 'orders'
                   ? 'border-primary bg-primary-container text-on-primary-container'
@@ -145,7 +213,7 @@ export default function Navbar({
               )}
             </button>
 
-            {/* Wishlist Icon with Terracotta (secondary) Counter Badge */}
+            {/* Wishlist Icon */}
             <button
               type="button"
               onClick={onOpenWishlist}
@@ -164,7 +232,7 @@ export default function Navbar({
               )}
             </button>
 
-            {/* Cart Icon with Lagoon Teal (primary) Counter Badge */}
+            {/* Cart Icon */}
             <button
               type="button"
               onClick={onOpenCart}
@@ -181,7 +249,7 @@ export default function Navbar({
               </span>
             </button>
 
-            {/* User Profile Pill with Initials Avatar */}
+            {/* User Profile Pill */}
             <button
               type="button"
               onClick={onOpenProfile}
@@ -211,32 +279,19 @@ export default function Navbar({
         {/* Mobile Pill Search Bar */}
         {activeView === 'store' && (
           <div className="pb-3 lg:hidden">
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-outline" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => onSearchChange(e.target.value)}
-                placeholder="Search headphones, F1 toys, bags..."
-                aria-label="Search products on mobile"
-                className="w-full rounded-full border border-outline-variant bg-surface-low py-2 pl-10 pr-9 text-sm text-on-surface placeholder:text-outline focus:border-primary focus:bg-surface-lowest focus:outline-none focus:ring-2 focus:ring-primary/20"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => onSearchChange('')}
-                  aria-label="Clear mobile search"
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-1 text-outline hover:text-on-surface"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
+            <SearchField
+              value={searchQuery}
+              onChange={onSearchChange}
+              onCommitSearch={onCommitSearch}
+              recentSearches={recentSearches}
+              ariaLabel="Search products on mobile"
+              inputClassName="w-full rounded-full border border-outline-variant bg-surface-low py-2 pl-10 pr-9 text-sm text-on-surface placeholder:text-outline focus:border-primary focus:bg-surface-lowest focus:outline-none focus:ring-2 focus:ring-primary/20"
+            />
           </div>
         )}
       </div>
 
-      {/* Slim Secondary Category Strip (Desktop h-11, Mobile Horizontal Scroll) */}
+      {/* Slim Secondary Category Strip */}
       {activeView === 'store' && categories?.length > 0 && (
         <div className="border-t border-outline-variant/70 bg-surface-lowest/90">
           <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-2 sm:px-6 lg:h-11 lg:px-8 lg:py-0">
@@ -247,6 +302,7 @@ export default function Navbar({
                   <button
                     key={category}
                     type="button"
+                    aria-pressed={isActive}
                     onClick={() => handleCategoryClick(category)}
                     className={`shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-xs font-semibold transition ${
                       isActive
@@ -260,7 +316,6 @@ export default function Navbar({
               })}
             </div>
 
-            {/* Subtle Free-Shipping Status Pill (Desktop) */}
             <div className="hidden xl:flex shrink-0 items-center gap-1.5 rounded-full bg-primary-container px-3 py-1 font-mono text-[11px] font-bold text-on-primary-container">
               <Truck className="h-3.5 w-3.5" />
               <span>FREE DELIVERY ₹999+</span>

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   X,
   CreditCard,
@@ -11,12 +11,24 @@ import {
   PackageCheck,
   ArrowRight,
   UserCheck,
+  FileText,
+  Landmark,
 } from 'lucide-react';
 import {
   formatINR,
   calculateCartTotals,
   generateOrderId,
 } from '../utils/helpers';
+import {
+  validateCustomerFields,
+  validateUpiId,
+  validateCardDetails,
+  detectCardNetwork,
+  formatCardNumberInput,
+  formatCardExpiryInput,
+  getInputClassName,
+} from '../utils/validation';
+import { createAddressEntry, getDefaultAddress } from '../utils/addresses';
 
 const INITIAL_FORM = {
   fullName: '',
@@ -26,47 +38,85 @@ const INITIAL_FORM = {
   city: '',
   state: '',
   pincode: '',
+  deliveryNotes: '',
   upiId: '',
   cardName: '',
   cardNumber: '',
   cardExpiry: '',
   cardCvv: '',
+  netbankingBank: 'HDFC Bank',
 };
+
+const PAYMENT_ERROR_KEYS = [
+  'upiId',
+  'cardNumber',
+  'cardName',
+  'cardExpiry',
+  'cardCvv',
+  'netbankingBank',
+];
+
+const NETBANKING_BANKS = [
+  'HDFC Bank',
+  'ICICI Bank',
+  'State Bank of India',
+  'Axis Bank',
+  'Kotak Mahindra Bank',
+];
 
 /**
  * Checkout modal styled with Stitch Warm Parchment + Lagoon Teal tokens.
- * Collects shipping details (auto-filled when signed in), payment method (UPI, Card, COD)
- * with validation, simulated payment animation, and Order Confirmation screen.
+ * Supports saved address selection, saving new addresses, shared shipping & payment
+ * validation (Luhn + future expiry + strict UPI), promo summaries, and confirmation invoice preview.
  */
 export default function CheckoutModal({
   isOpen,
   onClose,
   cartItems,
+  appliedPromo = '',
   userProfile,
+  savedAddresses = [],
+  existingOrders = [],
+  onSaveAddress,
   onPlaceOrder,
   onTrackOrder,
+  onViewInvoice,
 }) {
-  // Pre-fill shipping details from saved userProfile when mounted, while allowing manual edits
+  const defaultAddress = getDefaultAddress(savedAddresses);
+  const initialSource = defaultAddress || userProfile;
+
   const [form, setForm] = useState(() =>
-    userProfile
+    initialSource
       ? {
           ...INITIAL_FORM,
-          fullName: userProfile.fullName || '',
-          phone: userProfile.phone || '',
-          email: userProfile.email || '',
-          address: userProfile.address || '',
-          city: userProfile.city || '',
-          state: userProfile.state || '',
-          pincode: userProfile.pincode || '',
+          fullName: initialSource.fullName || '',
+          phone: initialSource.phone || '',
+          email: initialSource.email || '',
+          address: initialSource.address || '',
+          city: initialSource.city || '',
+          state: initialSource.state || '',
+          pincode: initialSource.pincode || '',
         }
       : INITIAL_FORM
   );
-  const [paymentMethod, setPaymentMethod] = useState('upi'); // 'upi' | 'card' | 'cod'
+  const [selectedAddressId, setSelectedAddressId] = useState(
+    defaultAddress?.id || ''
+  );
+  const [saveToAddressBook, setSaveToAddressBook] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState('upi'); // 'upi' | 'card' | 'netbanking' | 'cod'
   const [errors, setErrors] = useState({});
   const [isProcessing, setIsProcessing] = useState(false);
   const [confirmedOrder, setConfirmedOrder] = useState(null);
+  const processingTimerRef = useRef(null);
 
-  // Allow Escape key to close when not mid-payment
+  useEffect(() => {
+    return () => {
+      if (processingTimerRef.current) {
+        clearTimeout(processingTimerRef.current);
+      }
+    };
+  }, []);
+
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e) => {
@@ -80,22 +130,8 @@ export default function CheckoutModal({
 
   if (!isOpen) return null;
 
-  const totals = calculateCartTotals(cartItems);
-
-  // Formats 16-digit card input with spaces every 4 digits
-  const handleCardNumberChange = (value) => {
-    const digits = value.replace(/\D/g, '').slice(0, 16);
-    const formatted = digits.replace(/(.{4})/g, '$1 ').trim();
-    updateField('cardNumber', formatted);
-  };
-
-  // Formats expiry date as MM/YY
-  const handleExpiryChange = (value) => {
-    const digits = value.replace(/\D/g, '').slice(0, 4);
-    const formatted =
-      digits.length > 2 ? `${digits.slice(0, 2)}/${digits.slice(2)}` : digits;
-    updateField('cardExpiry', formatted);
-  };
+  const totals = calculateCartTotals(cartItems, appliedPromo);
+  const cardNetwork = detectCardNetwork(form.cardNumber);
 
   const updateField = (name, value) => {
     setForm((prev) => ({ ...prev, [name]: value }));
@@ -104,64 +140,85 @@ export default function CheckoutModal({
     }
   };
 
-  // Validates shipping fields and active payment method inputs
-  const validateForm = () => {
-    const newErrors = {};
+  const handleSelectSavedAddress = (addr) => {
+    setSelectedAddressId(addr.id);
+    setForm((prev) => ({
+      ...prev,
+      fullName: addr.fullName,
+      phone: addr.phone,
+      email: addr.email,
+      address: addr.address,
+      city: addr.city,
+      state: addr.state,
+      pincode: addr.pincode,
+    }));
+    setErrors((prev) => {
+      const next = { ...prev };
+      for (const key of [
+        'fullName',
+        'phone',
+        'email',
+        'address',
+        'city',
+        'state',
+        'pincode',
+      ]) {
+        delete next[key];
+      }
+      return next;
+    });
+  };
 
-    if (form.fullName.trim().length < 2) {
-      newErrors.fullName = 'Please enter your full name.';
-    }
-    if (!/^[6-9]\d{9}$/.test(form.phone.trim())) {
-      newErrors.phone = 'Enter a valid 10-digit Indian mobile number.';
-    }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
-      newErrors.email = 'Enter a valid email address.';
-    }
-    if (form.address.trim().length < 5) {
-      newErrors.address = 'Enter your house no., street, and locality.';
-    }
-    if (form.city.trim().length < 2) {
-      newErrors.city = 'Enter your city.';
-    }
-    if (form.state.trim().length < 2) {
-      newErrors.state = 'Enter your state.';
-    }
-    if (!/^\d{6}$/.test(form.pincode.trim())) {
-      newErrors.pincode = 'Enter a valid 6-digit PIN code.';
-    }
+  const handleSwitchPaymentMethod = (nextMethod) => {
+    setPaymentMethod(nextMethod);
+    // Preserve shipping validation errors; only clear payment-specific errors
+    setErrors((prev) => {
+      const next = { ...prev };
+      for (const key of PAYMENT_ERROR_KEYS) {
+        delete next[key];
+      }
+      return next;
+    });
+  };
+
+  const validateForm = () => {
+    const newErrors = validateCustomerFields(form);
 
     if (paymentMethod === 'upi') {
-      if (!/^[\w.-]+@[\w.-]+$/.test(form.upiId.trim())) {
-        newErrors.upiId = 'Enter a valid UPI ID (e.g., name@okicici).';
-      }
+      const upiError = validateUpiId(form.upiId);
+      if (upiError) newErrors.upiId = upiError;
     } else if (paymentMethod === 'card') {
-      const rawCard = form.cardNumber.replace(/\s/g, '');
-      if (!/^\d{16}$/.test(rawCard)) {
-        newErrors.cardNumber = 'Enter a valid 16-digit card number.';
-      }
-      if (form.cardName.trim().length < 2) {
-        newErrors.cardName = 'Enter the name printed on the card.';
-      }
-      if (!/^(0[1-9]|1[0-2])\/\d{2}$/.test(form.cardExpiry.trim())) {
-        newErrors.cardExpiry = 'Use MM/YY format.';
-      }
-      if (!/^\d{3,4}$/.test(form.cardCvv.trim())) {
-        newErrors.cardCvv = 'Enter 3 or 4 digit CVV.';
-      }
+      Object.assign(newErrors, validateCardDetails(form));
+    } else if (paymentMethod === 'netbanking' && !form.netbankingBank) {
+      newErrors.netbankingBank = 'Select a bank to continue.';
     }
 
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
 
-  // Builds the order object, triggers brief processing animation, and saves via parent callback
   const handleSubmit = (e) => {
     e.preventDefault();
-    if (!validateForm() || isProcessing) return;
+    if (cartItems.length === 0 || !validateForm() || isProcessing) return;
 
     setIsProcessing(true);
 
-    // Snapshot order details before cart is cleared
+    if (saveToAddressBook && onSaveAddress) {
+      onSaveAddress(
+        createAddressEntry({
+          label: 'Other',
+          fullName: form.fullName,
+          phone: form.phone,
+          email: form.email,
+          address: form.address,
+          city: form.city,
+          state: form.state,
+          pincode: form.pincode,
+          isDefault: savedAddresses.length === 0,
+        })
+      );
+    }
+
     const nowIso = new Date().toISOString();
     const estimatedDate = new Date(
       Date.now() + 4 * 24 * 60 * 60 * 1000
@@ -177,15 +234,18 @@ export default function CheckoutModal({
       paymentMethod === 'upi'
         ? `UPI (${form.upiId.trim()})`
         : paymentMethod === 'card'
-          ? `Card •••• ${rawCardDigits.slice(-4)}`
-          : 'Cash on Delivery';
+          ? `${cardNetwork || 'Card'} •••• ${rawCardDigits.slice(-4)}`
+          : paymentMethod === 'netbanking'
+            ? `NetBanking (${form.netbankingBank})`
+            : 'Cash on Delivery';
 
     const newOrder = {
-      id: generateOrderId(),
+      id: generateOrderId(existingOrders),
       createdAt: nowIso,
       estimatedDelivery: estimatedDate,
-      currentStageIndex: 0, // Starts at "Order Placed"
+      currentStageIndex: 0,
       cancelled: false,
+      deliveryNotes: form.deliveryNotes.trim(),
       stageTimestamps: {
         0: nowIso,
       },
@@ -212,21 +272,13 @@ export default function CheckoutModal({
       },
     };
 
-    // Simulated payment gateway delay (1.4s)
-    setTimeout(() => {
+    processingTimerRef.current = setTimeout(() => {
       onPlaceOrder(newOrder);
       setIsProcessing(false);
       setConfirmedOrder(newOrder);
       setForm(INITIAL_FORM);
-    }, 1400);
+    }, 1100);
   };
-
-  const inputClass = (hasError) =>
-    `w-full rounded-[8px] border bg-surface-low px-3.5 py-2.5 text-sm text-on-surface placeholder:text-outline transition focus:bg-surface-lowest focus:outline-none focus:ring-2 ${
-      hasError
-        ? 'border-error focus:ring-error/20'
-        : 'border-outline-variant focus:border-primary focus:ring-primary/20'
-    }`;
 
   return (
     <div
@@ -270,7 +322,9 @@ export default function CheckoutModal({
             </div>
 
             <span className="mt-4 inline-block rounded-[4px] bg-success-container px-3 py-1 font-mono text-xs font-bold text-success">
-              PAYMENT SUCCESSFUL
+              {confirmedOrder.paymentMethod === 'Cash on Delivery'
+                ? 'ORDER CONFIRMED (COD)'
+                : 'PAYMENT SUCCESSFUL'}
             </span>
 
             <h3 className="font-display mt-3 text-2xl font-bold text-on-surface sm:text-3xl">
@@ -297,7 +351,7 @@ export default function CheckoutModal({
                 </div>
                 <div>
                   <p className="text-[11px] font-semibold uppercase tracking-wider text-outline">
-                    Amount Paid
+                    Total Amount
                   </p>
                   <p className="font-mono font-bold text-primary">
                     {formatINR(confirmedOrder.pricing.grandTotal)}
@@ -334,7 +388,7 @@ export default function CheckoutModal({
               </div>
             </div>
 
-            <div className="mt-8 flex flex-col justify-center gap-3 sm:flex-row">
+            <div className="mt-8 flex flex-wrap justify-center gap-3">
               <button
                 type="button"
                 onClick={onTrackOrder}
@@ -343,6 +397,16 @@ export default function CheckoutModal({
                 <PackageCheck className="h-4 w-4" />
                 Track Delivery Status
               </button>
+              {onViewInvoice && (
+                <button
+                  type="button"
+                  onClick={() => onViewInvoice(confirmedOrder)}
+                  className="inline-flex items-center justify-center gap-2 rounded-[8px] border border-outline-variant bg-surface-lowest px-5 py-3 text-sm font-semibold text-on-surface transition hover:bg-surface-low"
+                >
+                  <FileText className="h-4 w-4 text-primary" />
+                  View Tax Invoice
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onClose}
@@ -367,27 +431,76 @@ export default function CheckoutModal({
                         1. Shipping &amp; Contact Details
                       </h3>
                     </div>
-                    {userProfile && (
+                    {initialSource && (
                       <span className="inline-flex items-center gap-1 rounded-[4px] bg-primary-container px-2.5 py-0.5 text-[11px] font-bold text-on-primary-container">
                         <UserCheck className="h-3 w-3" />
-                        Pre-filled from profile
+                        Pre-filled
                       </span>
                     )}
                   </div>
 
+                  {/* Saved Address Selector Pills */}
+                  {savedAddresses.length > 0 && (
+                    <div className="mb-4 space-y-2">
+                      <p className="text-[11px] font-semibold uppercase tracking-wider text-on-surface-variant">
+                        Saved Addresses
+                      </p>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {savedAddresses.map((addr) => {
+                          const isSelected = selectedAddressId === addr.id;
+                          return (
+                            <button
+                              key={addr.id}
+                              type="button"
+                              onClick={() => handleSelectSavedAddress(addr)}
+                              className={`rounded-[10px] border p-3 text-left text-xs transition ${
+                                isSelected
+                                  ? 'border-primary bg-primary-container/50 ring-1 ring-primary'
+                                  : 'border-outline-variant bg-surface-low/60 hover:border-primary/50'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-mono text-[10px] font-bold uppercase text-primary">
+                                  {addr.label}
+                                </span>
+                                {addr.isDefault && (
+                                  <span className="rounded-[4px] bg-surface-lowest px-1.5 py-0.5 text-[10px] font-semibold text-on-surface-variant">
+                                    Default
+                                  </span>
+                                )}
+                              </div>
+                              <p className="mt-1 truncate font-bold text-on-surface">
+                                {addr.fullName}
+                              </p>
+                              <p className="truncate text-on-surface-variant">
+                                {addr.address}, {addr.city} - {addr.pincode}
+                              </p>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
                     <div className="sm:col-span-2">
-                      <label className="mb-1 block text-xs font-semibold text-on-surface-variant">
+                      <label
+                        htmlFor="checkout-fullName"
+                        className="mb-1 block text-xs font-semibold text-on-surface-variant"
+                      >
                         Full Name *
                       </label>
                       <input
+                        id="checkout-fullName"
                         type="text"
                         value={form.fullName}
-                        onChange={(e) =>
-                          updateField('fullName', e.target.value)
-                        }
+                        onChange={(e) => {
+                          setSelectedAddressId('');
+                          updateField('fullName', e.target.value);
+                        }}
+                        aria-invalid={Boolean(errors.fullName)}
                         placeholder="e.g., Priya Nair"
-                        className={inputClass(errors.fullName)}
+                        className={getInputClassName(errors.fullName)}
                       />
                       {errors.fullName && (
                         <p className="mt-1 text-xs text-error">
@@ -397,57 +510,75 @@ export default function CheckoutModal({
                     </div>
 
                     <div>
-                      <label className="mb-1 block text-xs font-semibold text-on-surface-variant">
+                      <label
+                        htmlFor="checkout-phone"
+                        className="mb-1 block text-xs font-semibold text-on-surface-variant"
+                      >
                         Mobile Number *
                       </label>
                       <input
+                        id="checkout-phone"
                         type="tel"
                         maxLength={10}
                         value={form.phone}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          setSelectedAddressId('');
                           updateField(
                             'phone',
                             e.target.value.replace(/\D/g, '')
-                          )
-                        }
+                          );
+                        }}
+                        aria-invalid={Boolean(errors.phone)}
                         placeholder="10-digit number"
-                        className={inputClass(errors.phone)}
+                        className={getInputClassName(errors.phone)}
                       />
                       {errors.phone && (
-                        <p className="mt-1 text-xs text-error">
-                          {errors.phone}
-                        </p>
+                        <p className="mt-1 text-xs text-error">{errors.phone}</p>
                       )}
                     </div>
 
                     <div>
-                      <label className="mb-1 block text-xs font-semibold text-on-surface-variant">
+                      <label
+                        htmlFor="checkout-email"
+                        className="mb-1 block text-xs font-semibold text-on-surface-variant"
+                      >
                         Email Address *
                       </label>
                       <input
+                        id="checkout-email"
                         type="email"
                         value={form.email}
-                        onChange={(e) => updateField('email', e.target.value)}
+                        onChange={(e) => {
+                          setSelectedAddressId('');
+                          updateField('email', e.target.value);
+                        }}
+                        aria-invalid={Boolean(errors.email)}
                         placeholder="priya@example.com"
-                        className={inputClass(errors.email)}
+                        className={getInputClassName(errors.email)}
                       />
                       {errors.email && (
-                        <p className="mt-1 text-xs text-error">
-                          {errors.email}
-                        </p>
+                        <p className="mt-1 text-xs text-error">{errors.email}</p>
                       )}
                     </div>
 
                     <div className="sm:col-span-2">
-                      <label className="mb-1 block text-xs font-semibold text-on-surface-variant">
+                      <label
+                        htmlFor="checkout-address"
+                        className="mb-1 block text-xs font-semibold text-on-surface-variant"
+                      >
                         Street Address / Flat / Landmark *
                       </label>
                       <input
+                        id="checkout-address"
                         type="text"
                         value={form.address}
-                        onChange={(e) => updateField('address', e.target.value)}
+                        onChange={(e) => {
+                          setSelectedAddressId('');
+                          updateField('address', e.target.value);
+                        }}
+                        aria-invalid={Boolean(errors.address)}
                         placeholder="Flat 304, Palm Grove Residency, MG Road"
-                        className={inputClass(errors.address)}
+                        className={getInputClassName(errors.address)}
                       />
                       {errors.address && (
                         <p className="mt-1 text-xs text-error">
@@ -457,34 +588,48 @@ export default function CheckoutModal({
                     </div>
 
                     <div>
-                      <label className="mb-1 block text-xs font-semibold text-on-surface-variant">
+                      <label
+                        htmlFor="checkout-city"
+                        className="mb-1 block text-xs font-semibold text-on-surface-variant"
+                      >
                         City *
                       </label>
                       <input
+                        id="checkout-city"
                         type="text"
                         value={form.city}
-                        onChange={(e) => updateField('city', e.target.value)}
+                        onChange={(e) => {
+                          setSelectedAddressId('');
+                          updateField('city', e.target.value);
+                        }}
+                        aria-invalid={Boolean(errors.city)}
                         placeholder="Bengaluru"
-                        className={inputClass(errors.city)}
+                        className={getInputClassName(errors.city)}
                       />
                       {errors.city && (
-                        <p className="mt-1 text-xs text-error">
-                          {errors.city}
-                        </p>
+                        <p className="mt-1 text-xs text-error">{errors.city}</p>
                       )}
                     </div>
 
                     <div className="grid grid-cols-2 gap-3">
                       <div>
-                        <label className="mb-1 block text-xs font-semibold text-on-surface-variant">
+                        <label
+                          htmlFor="checkout-state"
+                          className="mb-1 block text-xs font-semibold text-on-surface-variant"
+                        >
                           State *
                         </label>
                         <input
+                          id="checkout-state"
                           type="text"
                           value={form.state}
-                          onChange={(e) => updateField('state', e.target.value)}
+                          onChange={(e) => {
+                            setSelectedAddressId('');
+                            updateField('state', e.target.value);
+                          }}
+                          aria-invalid={Boolean(errors.state)}
                           placeholder="Karnataka"
-                          className={inputClass(errors.state)}
+                          className={getInputClassName(errors.state)}
                         />
                         {errors.state && (
                           <p className="mt-1 text-xs text-error">
@@ -494,21 +639,27 @@ export default function CheckoutModal({
                       </div>
 
                       <div>
-                        <label className="mb-1 block text-xs font-semibold text-on-surface-variant">
+                        <label
+                          htmlFor="checkout-pincode"
+                          className="mb-1 block text-xs font-semibold text-on-surface-variant"
+                        >
                           PIN Code *
                         </label>
                         <input
+                          id="checkout-pincode"
                           type="text"
                           maxLength={6}
                           value={form.pincode}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            setSelectedAddressId('');
                             updateField(
                               'pincode',
                               e.target.value.replace(/\D/g, '')
-                            )
-                          }
+                            );
+                          }}
+                          aria-invalid={Boolean(errors.pincode)}
                           placeholder="560001"
-                          className={`${inputClass(errors.pincode)} font-mono`}
+                          className={`${getInputClassName(errors.pincode)} font-mono`}
                         />
                         {errors.pincode && (
                           <p className="mt-1 text-xs text-error">
@@ -517,6 +668,40 @@ export default function CheckoutModal({
                         )}
                       </div>
                     </div>
+
+                    <div className="sm:col-span-2">
+                      <label
+                        htmlFor="checkout-notes"
+                        className="mb-1 block text-xs font-semibold text-on-surface-variant"
+                      >
+                        Delivery Instructions (Optional)
+                      </label>
+                      <input
+                        id="checkout-notes"
+                        type="text"
+                        maxLength={120}
+                        value={form.deliveryNotes}
+                        onChange={(e) =>
+                          updateField('deliveryNotes', e.target.value)
+                        }
+                        placeholder="e.g., Leave with security guard / Call on arrival"
+                        className={getInputClassName(false)}
+                      />
+                    </div>
+
+                    {!selectedAddressId && onSaveAddress && (
+                      <label className="sm:col-span-2 flex items-center gap-2 text-xs text-on-surface-variant">
+                        <input
+                          type="checkbox"
+                          checked={saveToAddressBook}
+                          onChange={(e) =>
+                            setSaveToAddressBook(e.target.checked)
+                          }
+                          className="accent-primary"
+                        />
+                        Save this address to my Address Book for faster checkout
+                      </label>
+                    )}
                   </div>
                 </section>
 
@@ -526,19 +711,21 @@ export default function CheckoutModal({
                     2. Payment Method
                   </h3>
 
-                  <div className="grid grid-cols-3 gap-2.5">
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                     {[
                       { id: 'upi', label: 'UPI', icon: Smartphone },
                       { id: 'card', label: 'Card', icon: CreditCard },
+                      {
+                        id: 'netbanking',
+                        label: 'NetBanking',
+                        icon: Landmark,
+                      },
                       { id: 'cod', label: 'Cash on Delivery', icon: Banknote },
                     ].map(({ id, label, icon: Icon }) => (
                       <button
                         key={id}
                         type="button"
-                        onClick={() => {
-                          setPaymentMethod(id);
-                          setErrors({});
-                        }}
+                        onClick={() => handleSwitchPaymentMethod(id)}
                         className={`flex flex-col items-center justify-center gap-1.5 rounded-[8px] border p-3 text-center text-xs font-semibold transition ${
                           paymentMethod === id
                             ? 'border-primary bg-primary-container text-on-primary-container ring-1 ring-primary'
@@ -554,15 +741,20 @@ export default function CheckoutModal({
                   {/* UPI Input Panel */}
                   {paymentMethod === 'upi' && (
                     <div className="mt-4 rounded-[12px] border border-outline-variant bg-surface-low/60 p-4">
-                      <label className="mb-1.5 block text-xs font-semibold text-on-surface-variant">
+                      <label
+                        htmlFor="checkout-upi"
+                        className="mb-1.5 block text-xs font-semibold text-on-surface-variant"
+                      >
                         Enter UPI ID *
                       </label>
                       <input
+                        id="checkout-upi"
                         type="text"
                         value={form.upiId}
                         onChange={(e) => updateField('upiId', e.target.value)}
+                        aria-invalid={Boolean(errors.upiId)}
                         placeholder="yourname@okicici"
-                        className={inputClass(errors.upiId)}
+                        className={getInputClassName(errors.upiId)}
                       />
                       {errors.upiId && (
                         <p className="mt-1 text-xs text-error">
@@ -594,19 +786,62 @@ export default function CheckoutModal({
                   {/* Credit/Debit Card Input Panel */}
                   {paymentMethod === 'card' && (
                     <div className="mt-4 grid grid-cols-1 gap-3 rounded-[12px] border border-outline-variant bg-surface-low/60 p-4 sm:grid-cols-2">
+                      <div className="sm:col-span-2 flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-on-surface-variant">
+                          Enter 16-digit Visa, Mastercard, or RuPay card
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setForm((prev) => ({
+                              ...prev,
+                              cardNumber: '4532 8910 2345 6784',
+                              cardName: prev.fullName || 'Rohan Verma',
+                              cardExpiry: '08/29',
+                              cardCvv: '412',
+                            }));
+                            setErrors((prev) => ({
+                              ...prev,
+                              cardNumber: '',
+                              cardName: '',
+                              cardExpiry: '',
+                              cardCvv: '',
+                            }));
+                          }}
+                          className="rounded-[4px] border border-outline-variant bg-surface-lowest px-2 py-0.5 font-mono text-[10px] font-bold text-primary hover:border-primary"
+                        >
+                          Use Demo Card
+                        </button>
+                      </div>
+
                       <div className="sm:col-span-2">
-                        <label className="mb-1 block text-xs font-semibold text-on-surface-variant">
-                          Card Number *
-                        </label>
+                        <div className="mb-1 flex items-center justify-between">
+                          <label
+                            htmlFor="checkout-cardNumber"
+                            className="text-xs font-semibold text-on-surface-variant"
+                          >
+                            Card Number *
+                          </label>
+                          {cardNetwork && (
+                            <span className="rounded-[4px] bg-primary-container px-2 py-0.5 font-mono text-[10px] font-bold text-on-primary-container">
+                              {cardNetwork}
+                            </span>
+                          )}
+                        </div>
                         <input
+                          id="checkout-cardNumber"
                           type="text"
                           inputMode="numeric"
                           value={form.cardNumber}
                           onChange={(e) =>
-                            handleCardNumberChange(e.target.value)
+                            updateField(
+                              'cardNumber',
+                              formatCardNumberInput(e.target.value)
+                            )
                           }
-                          placeholder="4532 8910 2345 6789"
-                          className={`${inputClass(errors.cardNumber)} font-mono`}
+                          aria-invalid={Boolean(errors.cardNumber)}
+                          placeholder="4532 8910 2345 6784"
+                          className={`${getInputClassName(errors.cardNumber)} font-mono`}
                         />
                         {errors.cardNumber && (
                           <p className="mt-1 text-xs text-error">
@@ -616,17 +851,22 @@ export default function CheckoutModal({
                       </div>
 
                       <div className="sm:col-span-2">
-                        <label className="mb-1 block text-xs font-semibold text-on-surface-variant">
+                        <label
+                          htmlFor="checkout-cardName"
+                          className="mb-1 block text-xs font-semibold text-on-surface-variant"
+                        >
                           Cardholder Name *
                         </label>
                         <input
+                          id="checkout-cardName"
                           type="text"
                           value={form.cardName}
                           onChange={(e) =>
                             updateField('cardName', e.target.value)
                           }
+                          aria-invalid={Boolean(errors.cardName)}
                           placeholder="Name on card"
-                          className={inputClass(errors.cardName)}
+                          className={getInputClassName(errors.cardName)}
                         />
                         {errors.cardName && (
                           <p className="mt-1 text-xs text-error">
@@ -636,17 +876,27 @@ export default function CheckoutModal({
                       </div>
 
                       <div>
-                        <label className="mb-1 block text-xs font-semibold text-on-surface-variant">
+                        <label
+                          htmlFor="checkout-cardExpiry"
+                          className="mb-1 block text-xs font-semibold text-on-surface-variant"
+                        >
                           Expiry (MM/YY) *
                         </label>
                         <input
+                          id="checkout-cardExpiry"
                           type="text"
                           inputMode="numeric"
                           maxLength={5}
                           value={form.cardExpiry}
-                          onChange={(e) => handleExpiryChange(e.target.value)}
+                          onChange={(e) =>
+                            updateField(
+                              'cardExpiry',
+                              formatCardExpiryInput(e.target.value)
+                            )
+                          }
+                          aria-invalid={Boolean(errors.cardExpiry)}
                           placeholder="08/29"
-                          className={`${inputClass(errors.cardExpiry)} font-mono`}
+                          className={`${getInputClassName(errors.cardExpiry)} font-mono`}
                         />
                         {errors.cardExpiry && (
                           <p className="mt-1 text-xs text-error">
@@ -656,10 +906,14 @@ export default function CheckoutModal({
                       </div>
 
                       <div>
-                        <label className="mb-1 block text-xs font-semibold text-on-surface-variant">
+                        <label
+                          htmlFor="checkout-cardCvv"
+                          className="mb-1 block text-xs font-semibold text-on-surface-variant"
+                        >
                           CVV *
                         </label>
                         <input
+                          id="checkout-cardCvv"
                           type="password"
                           inputMode="numeric"
                           maxLength={4}
@@ -670,8 +924,9 @@ export default function CheckoutModal({
                               e.target.value.replace(/\D/g, '')
                             )
                           }
+                          aria-invalid={Boolean(errors.cardCvv)}
                           placeholder="•••"
-                          className={`${inputClass(errors.cardCvv)} font-mono`}
+                          className={`${getInputClassName(errors.cardCvv)} font-mono`}
                         />
                         {errors.cardCvv && (
                           <p className="mt-1 text-xs text-error">
@@ -679,6 +934,32 @@ export default function CheckoutModal({
                           </p>
                         )}
                       </div>
+                    </div>
+                  )}
+
+                  {/* NetBanking Selector Panel */}
+                  {paymentMethod === 'netbanking' && (
+                    <div className="mt-4 rounded-[12px] border border-outline-variant bg-surface-low/60 p-4">
+                      <label
+                        htmlFor="checkout-bank"
+                        className="mb-1.5 block text-xs font-semibold text-on-surface-variant"
+                      >
+                        Select Your Bank *
+                      </label>
+                      <select
+                        id="checkout-bank"
+                        value={form.netbankingBank}
+                        onChange={(e) =>
+                          updateField('netbankingBank', e.target.value)
+                        }
+                        className={getInputClassName(errors.netbankingBank)}
+                      >
+                        {NETBANKING_BANKS.map((bank) => (
+                          <option key={bank} value={bank}>
+                            {bank}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                   )}
 
@@ -732,6 +1013,14 @@ export default function CheckoutModal({
                         {formatINR(totals.subtotal)}
                       </span>
                     </div>
+                    {totals.discount > 0 && (
+                      <div className="flex justify-between text-success">
+                        <span>Promo ({totals.appliedPromo})</span>
+                        <span className="font-mono font-bold">
+                          -{formatINR(totals.discount)}
+                        </span>
+                      </div>
+                    )}
                     <div className="flex justify-between">
                       <span>GST (18%)</span>
                       <span className="font-mono font-bold text-on-surface">
@@ -760,7 +1049,7 @@ export default function CheckoutModal({
 
                   <button
                     type="submit"
-                    disabled={isProcessing}
+                    disabled={isProcessing || cartItems.length === 0}
                     className="mt-5 flex w-full items-center justify-center gap-2 rounded-[8px] bg-primary px-5 py-3.5 text-sm font-semibold text-on-primary shadow-sm transition hover:bg-primary-hover disabled:cursor-wait disabled:opacity-85"
                   >
                     {isProcessing ? (

@@ -11,6 +11,8 @@ export default function WishlistDrawer({
   isOpen,
   onClose,
   wishlistProducts,
+  cartItems = [],
+  getAvailableStock,
   onRemoveFromWishlist,
   onMoveToCart,
 }) {
@@ -83,66 +85,97 @@ export default function WishlistDrawer({
           </div>
         ) : (
           <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4 custom-scrollbar">
-            {wishlistProducts.map((product) => (
-              <div
-                key={product.id}
-                className="flex gap-3.5 rounded-[8px] border border-outline-variant bg-surface-low/45 p-3"
-              >
-                <img
-                  src={product.image}
-                  alt={product.name}
-                  onError={(e) => {
-                    e.currentTarget.onerror = null;
-                    e.currentTarget.src = getProductFallbackImage(
-                      product.name,
-                      product.category
-                    );
-                  }}
-                  className="h-20 w-20 shrink-0 rounded-[8px] border border-outline-variant bg-surface-low object-cover"
-                />
+            {wishlistProducts.map((product) => {
+              const availableStock =
+                typeof getAvailableStock === 'function'
+                  ? getAvailableStock(product)
+                  : product.stock;
+              const inCartQty =
+                cartItems.find((item) => item.id === product.id)?.quantity || 0;
+              const isOutOfStock = availableStock <= 0;
+              const isAtCartLimit =
+                !isOutOfStock && inCartQty >= availableStock;
 
-                <div className="flex flex-1 flex-col justify-between min-w-0">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-primary">
-                        {product.category}
-                      </p>
-                      <h4 className="truncate text-sm font-semibold text-on-surface">
-                        {product.name}
-                      </h4>
-                      <p className="mt-0.5 font-mono text-sm font-bold text-on-surface">
-                        {formatINR(product.price)}
-                      </p>
+              return (
+                <div
+                  key={product.id}
+                  className="flex gap-3.5 rounded-[8px] border border-outline-variant bg-surface-low/45 p-3"
+                >
+                  <img
+                    src={product.image}
+                    alt={product.name}
+                    onError={(e) => {
+                      e.currentTarget.onerror = null;
+                      e.currentTarget.src = getProductFallbackImage(
+                        product.name,
+                        product.category
+                      );
+                    }}
+                    className="h-20 w-20 shrink-0 rounded-[8px] border border-outline-variant bg-surface-low object-cover"
+                  />
+
+                  <div className="flex flex-1 flex-col justify-between min-w-0">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-primary">
+                          {product.category}
+                        </p>
+                        <h4 className="truncate text-sm font-semibold text-on-surface">
+                          {product.name}
+                        </h4>
+                        <p className="mt-0.5 font-mono text-sm font-bold text-on-surface">
+                          {formatINR(product.price)}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onRemoveFromWishlist(product.id)}
+                        aria-label={`Remove ${product.name} from wishlist`}
+                        className="rounded-[8px] p-1 text-outline transition hover:bg-error-container hover:text-error"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => onRemoveFromWishlist(product.id)}
-                      aria-label={`Remove ${product.name} from wishlist`}
-                      className="rounded-[8px] p-1 text-outline transition hover:bg-error-container hover:text-error"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
 
-                  <div className="mt-2.5 flex items-center justify-between gap-2">
-                    <span className="font-mono text-[11px] font-bold text-on-surface-variant">
-                      {product.stock <= 5
-                        ? `Only ${product.stock} left`
-                        : 'In Stock'}
-                    </span>
+                    <div className="mt-2.5 flex items-center justify-between gap-2">
+                      <span
+                        className={`font-mono text-[11px] font-bold ${
+                          isOutOfStock
+                            ? 'text-error'
+                            : availableStock <= 5
+                              ? 'text-warning'
+                              : 'text-on-surface-variant'
+                        }`}
+                      >
+                        {isOutOfStock
+                          ? 'Out of Stock'
+                          : availableStock <= 5
+                            ? `Only ${availableStock} left`
+                            : 'In Stock'}
+                      </span>
 
-                    <button
-                      type="button"
-                      onClick={() => onMoveToCart(product)}
-                      className="inline-flex items-center gap-1.5 rounded-[8px] bg-primary px-3 py-1.5 text-xs font-semibold text-on-primary transition hover:bg-primary-hover"
-                    >
-                      <ShoppingCart className="h-3.5 w-3.5" />
-                      Move to Cart
-                    </button>
+                      <button
+                        type="button"
+                        disabled={isOutOfStock || isAtCartLimit}
+                        onClick={() => onMoveToCart(product)}
+                        className={`inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 text-xs font-semibold transition ${
+                          isOutOfStock || isAtCartLimit
+                            ? 'cursor-not-allowed bg-surface-container text-outline'
+                            : 'bg-primary text-on-primary hover:bg-primary-hover'
+                        }`}
+                      >
+                        <ShoppingCart className="h-3.5 w-3.5" />
+                        {isOutOfStock
+                          ? 'Unavailable'
+                          : isAtCartLimit
+                            ? 'Max in Cart'
+                            : 'Move to Cart'}
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </aside>
