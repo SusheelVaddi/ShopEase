@@ -1,0 +1,194 @@
+@import "tailwindcss";
+
+/* Enable class-based dark mode (.dark on <html>) for Tailwind CSS v4 */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Stitch Warm Parchment + Lagoon Teal Design Tokens */
+:root {
+  --bg-surface: #F5EBD8;
+  --bg-surface-lowest: #FBF4E6;
+  --bg-surface-low: #EFE2CA;
+  --bg-surface-container: #E7D7BA;
+  --bg-surface-high: #DEC9A6;
+
+  --ink-on-surface: #172A33;
+  --ink-on-surface-variant: #42565E;
+  --ink-outline: #667A82;
+  --ink-outline-variant: #D9C7A8;
+
+  --brand-primary: #0B6E75;
+  --brand-primary-hover: #075257;
+  --brand-on-primary: #FBF4E6;
+  --brand-primary-container: #BCEAE8;
+  --brand-on-primary-container: #032A2E;
+
+  --brand-secondary: #B8432E;
+  --brand-on-secondary: #FBF4E6;
+
+  --brand-accent: #E07A38;
+  --brand-accent-container: #FADAC5;
+  --brand-on-accent-container: #4A1F0A;
+
+  --status-success: #15803D;
+  --status-success-container: #D3F3DC;
+  --status-warning: #B45309;
+  --status-warning-container: #FDE7B2;
+  --status-error: #BA1A1A;
+  --status-error-container: #FAD5D0;
+}
+
+/* Dark Mode Palette Overrides (.dark) */
+.dark {
+  --bg-surface: #0F1D24;
+  --bg-surface-lowest: #172A33;
+  --bg-surface-low: #1B303A;
+  --bg-surface-container: #1E343F;
+  --bg-surface-high: #26414F;
+
+  --ink-on-surface: #F5EBD8;
+  --ink-on-surface-variant: #C2D0D6;
+  --ink-outline: #8FA3AC;
+  --ink-outline-variant: #2E4550;
+
+  --brand-primary: #2BA3AC;
+  --brand-primary-hover: #218A92;
+  --brand-on-primary: #08151B;
+  --brand-primary-container: #134449;
+  --brand-on-primary-container: #BCEAE8;
+
+  --brand-secondary: #E0624B;
+  --brand-on-secondary: #0F1D24;
+
+  --brand-accent: #F09356;
+  --brand-accent-container: #4A2411;
+  --brand-on-accent-container: #FADAC5;
+
+  --status-success: #4ADE80;
+  --status-success-container: #123622;
+  --status-warning: #FBBF24;
+  --status-warning-container: #3D280A;
+  --status-error: #F87171;
+  --status-error-container: #451515;
+}
+
+@theme inline {
+  --font-display: 'Syne', system-ui, -apple-system, sans-serif;
+  --font-sans: 'Montserrat', system-ui, -apple-system, sans-serif;
+  --font-mono: 'Space Mono', ui-monospace, monospace;
+
+  --color-surface: var(--bg-surface);
+  --color-surface-lowest: var(--bg-surface-lowest);
+  --color-surface-low: var(--bg-surface-low);
+  --color-surface-container: var(--bg-surface-container);
+  --color-surface-high: var(--bg-surface-high);
+  --color-on-surface: var(--ink-on-surface);
+  --color-on-surface-variant: var(--ink-on-surface-variant);
+  --color-outline: var(--ink-outline);
+  --color-outline-variant: var(--ink-outline-variant);
+
+  --color-primary: var(--brand-primary);
+  --color-primary-hover: var(--brand-primary-hover);
+  --color-on-primary: var(--brand-on-primary);
+  --color-primary-container: var(--brand-primary-container);
+  --color-on-primary-container: var(--brand-on-primary-container);
+
+  --color-secondary: var(--brand-secondary);
+  --color-on-secondary: var(--brand-on-secondary);
+
+  --color-accent: var(--brand-accent);
+  --color-accent-container: var(--brand-accent-container);
+  --color-on-accent-container: var(--brand-on-accent-container);
+
+  --color-success: var(--status-success);
+  --color-success-container: var(--status-success-container);
+  --color-warning: var(--status-warning);
+  --color-warning-container: var(--status-warning-container);
+  --color-error: var(--status-error);
+  --color-error-container: var(--status-error-container);
+}
+
+/* Base typography and smooth scrolling */
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--bg-surface);
+    color: var(--ink-on-surface);
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  button,
+  [role="button"] {
+    cursor: pointer;
+  }
+}
+
+/* Custom subtle scrollbars for drawers and modals */
+.custom-scrollbar::-webkit-scrollbar {
+  width: 6px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background-color: var(--ink-outline-variant);
+  border-radius: 9999px;
+}
+
+/* Hide scrollbars on horizontally scrollable mobile category pills */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Clean A4 print styling for Tax Invoice modal (always renders in crisp light mode) */
+@media print {
+  body * {
+    visibility: hidden !important;
+  }
+
+  #printable-invoice,
+  #printable-invoice * {
+    visibility: visible !important;
+  }
+
+  #printable-invoice {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    margin: 0 !important;
+    padding: 24px !important;
+    background: #ffffff !important;
+    color: #172A33 !important;
+    box-shadow: none !important;
+    border: none !important;
+    overflow: visible !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
