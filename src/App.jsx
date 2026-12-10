@@ -30,6 +30,11 @@ import {
   sanitizeCartItems,
   formatINR,
 } from './utils/helpers';
+import {
+  upsertAddress,
+  removeAddressById,
+  setDefaultAddress,
+} from './utils/addresses';
 import Navbar from './components/Navbar';
 import ProductCard from './components/ProductCard';
 import ProductQuickViewModal from './components/ProductQuickViewModal';
@@ -39,6 +44,7 @@ import WishlistDrawer from './components/WishlistDrawer';
 import CheckoutModal from './components/CheckoutModal';
 import ProfileModal from './components/ProfileModal';
 import OrderTracker from './components/OrderTracker';
+import InvoiceModal from './components/InvoiceModal';
 
 // localStorage keys for persisting user state across page refreshes
 const STORAGE_KEYS = {
@@ -51,6 +57,7 @@ const STORAGE_KEYS = {
   RECENT_SEARCHES: 'shopease_recent_searches_v1',
   STOCK_ADJUSTMENTS: 'shopease_stock_adj_v1',
   PROMO_CODE: 'shopease_promo_v1',
+  ADDRESSES: 'shopease_addresses_v1',
 };
 
 /**
@@ -119,6 +126,11 @@ export default function App() {
   const [userProfile, setUserProfile] = useState(() =>
     loadFromStorage(STORAGE_KEYS.USER, null)
   );
+  const [savedAddresses, setSavedAddresses] = useState(() => {
+    const saved = loadFromStorage(STORAGE_KEYS.ADDRESSES, []);
+    return Array.isArray(saved) ? saved : [];
+  });
+  const [confirmationInvoiceOrder, setConfirmationInvoiceOrder] = useState(null);
   const [recentProductIds, setRecentProductIds] = useState(() =>
     loadFromStorage(STORAGE_KEYS.RECENT_PRODUCTS, [])
   );
@@ -233,6 +245,17 @@ export default function App() {
       // Ignore storage quota errors
     }
   }, [appliedPromo]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEYS.ADDRESSES,
+        JSON.stringify(savedAddresses)
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [savedAddresses]);
 
   // Auto-dismiss toast notifications after 2.4 seconds
   useEffect(() => {
@@ -1169,6 +1192,7 @@ export default function App() {
         <ProfileModal
           onClose={() => setIsProfileOpen(false)}
           userProfile={userProfile}
+          savedAddresses={savedAddresses}
           onSaveProfile={(profile) => {
             setUserProfile(profile);
             setToastMessage(
@@ -1179,6 +1203,18 @@ export default function App() {
             setUserProfile(null);
             setToastMessage('Signed out of ShopEase profile');
           }}
+          onSaveAddress={(entry) => {
+            setSavedAddresses((prev) => upsertAddress(prev, entry));
+            setToastMessage(`Saved "${entry.label}" address`);
+          }}
+          onDeleteAddress={(id) => {
+            setSavedAddresses((prev) => removeAddressById(prev, id));
+            setToastMessage('Address removed');
+          }}
+          onSetDefaultAddress={(id) => {
+            setSavedAddresses((prev) => setDefaultAddress(prev, id));
+            setToastMessage('Default address updated');
+          }}
         />
       )}
 
@@ -1188,14 +1224,30 @@ export default function App() {
           isOpen={isCheckoutOpen}
           onClose={() => setIsCheckoutOpen(false)}
           cartItems={cartItems}
+          appliedPromo={appliedPromo}
           userProfile={userProfile}
+          savedAddresses={savedAddresses}
+          existingOrders={orders}
+          onSaveAddress={(entry) =>
+            setSavedAddresses((prev) => upsertAddress(prev, entry))
+          }
           onPlaceOrder={handlePlaceOrder}
           onTrackOrder={() => {
             setIsCheckoutOpen(false);
             setActiveView('orders');
           }}
+          onViewInvoice={(order) => {
+            setIsCheckoutOpen(false);
+            setConfirmationInvoiceOrder(order);
+          }}
         />
       )}
+
+      {/* Printable Tax Invoice Modal triggered from Checkout Confirmation */}
+      <InvoiceModal
+        order={confirmationInvoiceOrder}
+        onClose={() => setConfirmationInvoiceOrder(null)}
+      />
 
       {/* Toast Notification Pill */}
       {toastMessage && (
