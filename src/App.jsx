@@ -20,7 +20,6 @@ import {
   getProductFallbackImage,
 } from './data/products';
 import {
-  ORDER_STAGES,
   PRICE_RANGES,
   RATING_FILTERS,
   SORT_OPTIONS,
@@ -35,6 +34,7 @@ import {
   removeAddressById,
   setDefaultAddress,
 } from './utils/addresses';
+import { advanceOrderStageById, cancelOrderById } from './utils/orders';
 import Navbar from './components/Navbar';
 import ProductCard from './components/ProductCard';
 import ProductQuickViewModal from './components/ProductQuickViewModal';
@@ -507,55 +507,48 @@ export default function App() {
 
   // Advances an order's delivery stage by 1 step for live demo presentations
   const handleAdvanceOrderStage = (orderId) => {
-    const nowIso = new Date().toISOString();
-    setOrders((prev) =>
-      prev.map((order) => {
-        if (order.id !== orderId || order.cancelled) return order;
-        const maxIndex = ORDER_STAGES.length - 1;
-        if (order.currentStageIndex >= maxIndex) return order;
-
-        const nextIndex = order.currentStageIndex + 1;
-        return {
-          ...order,
-          currentStageIndex: nextIndex,
-          stageTimestamps: {
-            ...order.stageTimestamps,
-            [nextIndex]: nowIso,
-          },
-        };
-      })
-    );
+    const result = advanceOrderStageById(orders, orderId);
+    if (!result.updated) return;
+    setOrders(result.orders);
     setToastMessage('Delivery status updated!');
   };
 
-  // Cancels an order if it is still in "Order Placed" (0) or "Packed" (1) stage and restores stock
-  const handleCancelOrder = (orderId) => {
-    const nowIso = new Date().toISOString();
-    const targetOrder = orders.find(
-      (order) =>
-        order.id === orderId && !order.cancelled && order.currentStageIndex <= 1
-    );
-    if (!targetOrder) return;
-
-    setOrders((prev) =>
-      prev.map((order) =>
-        order.id === orderId
-          ? {
-              ...order,
-              cancelled: true,
-              cancelledAt: nowIso,
-            }
-          : order
-      )
-    );
+  // Cancels an order with a reason if still in Placed/Packed stage and restores stock
+  const handleCancelOrder = (orderId, reason) => {
+    const result = cancelOrderById(orders, orderId, reason);
+    if (!result.cancelledOrder) return;
+    setOrders(result.orders);
     setStockAdjustments((prev) => {
       const next = { ...prev };
-      for (const item of targetOrder.items || []) {
+      for (const item of result.cancelledOrder.items || []) {
         next[item.id] = Math.max(0, (Number(next[item.id]) || 0) - item.quantity);
       }
       return next;
     });
     setToastMessage(`Order ${orderId} cancelled`);
+  };
+
+  // Re-adds items from a previous order into the cart respecting live stock
+  const handleReorder = (order) => {
+    let addedCount = 0;
+    for (const orderItem of order.items || []) {
+      const product = PRODUCTS.find((p) => p.id === orderItem.id);
+      if (!product) continue;
+      const liveStock = getAvailableStock(product);
+      if (liveStock <= 0) continue;
+      const inCart =
+        cartItems.find((item) => item.id === product.id)?.quantity || 0;
+      const remaining = liveStock - inCart;
+      if (remaining <= 0) continue;
+      handleAddToCart(product, Math.min(remaining, orderItem.quantity));
+      addedCount += 1;
+    }
+    if (addedCount > 0) {
+      setIsCartOpen(true);
+      setToastMessage(`Added ${addedCount} item(s) from ${order.id} to cart`);
+    } else {
+      setToastMessage('Items from this order are currently unavailable or maxed in cart');
+    }
   };
 
   // Resets all storefront filters at once
@@ -616,6 +609,7 @@ export default function App() {
             orders={orders}
             onAdvanceStage={handleAdvanceOrderStage}
             onCancelOrder={handleCancelOrder}
+            onReorder={handleReorder}
             onBackToStore={() => setActiveView('store')}
           />
         ) : (

@@ -1,10 +1,11 @@
 import { useEffect } from 'react';
-import { X, Printer, ShoppingBag } from 'lucide-react';
+import { X, Printer, ShoppingBag, Download } from 'lucide-react';
 import { formatINR, formatTimestamp, ORDER_STAGES } from '../utils/helpers';
+import { buildInvoiceHtml } from '../utils/orders';
 
 /**
  * Formatted Tax Invoice modal styled in crisp Warm Parchment / White paper tones
- * with clean A4 print / Save-as-PDF support via window.print().
+ * with CGST/SGST breakdown, promo discount line, HTML download, and A4 print support.
  */
 export default function InvoiceModal({ order, onClose }) {
   useEffect(() => {
@@ -18,9 +19,28 @@ export default function InvoiceModal({ order, onClose }) {
 
   if (!order) return null;
 
-  const statusText = order.cancelled
-    ? 'Cancelled'
-    : ORDER_STAGES[order.currentStageIndex];
+  const safeStageIdx = Math.min(
+    Math.max(0, Number(order.currentStageIndex) || 0),
+    ORDER_STAGES.length - 1
+  );
+  const statusText = order.cancelled ? 'Cancelled' : ORDER_STAGES[safeStageIdx];
+  const totalGst = Number(order.pricing?.gst) || 0;
+  const cgst = Math.round(totalGst / 2);
+  const sgst = totalGst - cgst;
+  const discount = Number(order.pricing?.discount) || 0;
+
+  const handleDownloadHtml = () => {
+    const html = buildInvoiceHtml(order);
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `ShopEase-Invoice-${order.id.replace('#', '')}.html`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div
@@ -40,7 +60,15 @@ export default function InvoiceModal({ order, onClose }) {
           <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#42565E]">
             Tax Invoice Preview
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleDownloadHtml}
+              className="inline-flex items-center gap-1.5 rounded-[8px] border border-[#D9C7A8] bg-[#EFE2CA] px-3.5 py-2 text-xs font-semibold text-[#172A33] transition hover:bg-[#E7D7BA]"
+            >
+              <Download className="h-4 w-4 text-[#0B6E75]" />
+              Download Receipt
+            </button>
             <button
               type="button"
               onClick={() => window.print()}
@@ -133,6 +161,16 @@ export default function InvoiceModal({ order, onClose }) {
                 ? `Cancelled on ${formatTimestamp(order.cancelledAt)}`
                 : `Estimated Delivery: ${order.estimatedDelivery}`}
             </p>
+            {order.cancelled && order.cancellationReason && (
+              <p className="mt-1 text-[11px] font-semibold text-[#BA1A1A]">
+                Reason: {order.cancellationReason}
+              </p>
+            )}
+            {order.deliveryNotes && (
+              <p className="mt-1 text-[11px] text-[#42565E]">
+                Note: {order.deliveryNotes}
+              </p>
+            )}
           </div>
         </div>
 
@@ -185,10 +223,31 @@ export default function InvoiceModal({ order, onClose }) {
               </span>
             </div>
 
+            {discount > 0 && (
+              <div className="flex justify-between text-[#15803D]">
+                <span>
+                  Promo Discount
+                  {order.pricing.appliedPromo
+                    ? ` (${order.pricing.appliedPromo})`
+                    : ''}
+                </span>
+                <span className="font-mono font-bold">
+                  -{formatINR(discount)}
+                </span>
+              </div>
+            )}
+
             <div className="flex justify-between text-[#42565E]">
-              <span>GST (18%)</span>
+              <span>CGST (9%)</span>
               <span className="font-mono font-bold text-[#172A33]">
-                {formatINR(order.pricing.gst)}
+                {formatINR(cgst)}
+              </span>
+            </div>
+
+            <div className="flex justify-between text-[#42565E]">
+              <span>SGST (9%)</span>
+              <span className="font-mono font-bold text-[#172A33]">
+                {formatINR(sgst)}
               </span>
             </div>
 
