@@ -1,4 +1,26 @@
-// Shared constants, currency formatters, cart math, and initial sample order data
+// Shared constants, order helpers, and backward-compatible re-exports
+
+export {
+  GST_RATE,
+  FREE_SHIPPING_THRESHOLD,
+  STANDARD_SHIPPING_FEE,
+  PROMO_CODES,
+  formatINR,
+  evaluatePromoCode,
+  calculateCartTotals,
+} from './pricing.js';
+
+export {
+  PRICE_RANGES,
+  RATING_FILTERS,
+  SORT_OPTIONS,
+  getDiscountPercent,
+  levenshteinDistance,
+  evaluateProductSearch,
+  matchesProductSearch,
+  filterAndSortProducts,
+  getRecommendedProducts,
+} from './search.js';
 
 // Delivery stages in sequential order for the OrderTracker stepper
 export const ORDER_STAGES = [
@@ -9,20 +31,15 @@ export const ORDER_STAGES = [
   'Delivered',
 ];
 
-export const GST_RATE = 0.18; // 18% GST
-export const FREE_SHIPPING_THRESHOLD = 999; // Free delivery on orders ₹999+
-export const STANDARD_SHIPPING_FEE = 79;
-
-// Price range filter presets for the storefront
-export const PRICE_RANGES = [
-  { id: 'all', label: 'All Prices', min: 0, max: Infinity },
-  { id: 'under-1000', label: 'Under ₹1,000', min: 0, max: 999 },
-  { id: '1000-3000', label: '₹1,000 – ₹3,000', min: 1000, max: 3000 },
-  { id: '3000-7000', label: '₹3,000 – ₹7,000', min: 3001, max: 7000 },
-  { id: 'above-7000', label: 'Above ₹7,000', min: 7001, max: Infinity },
+export const CANCELLATION_REASONS = [
+  'Ordered by mistake',
+  'Found a better price elsewhere',
+  'Need to change delivery address or payment',
+  'Delivery estimate is too slow',
+  'Other',
 ];
 
-// Demo profile used by the 1-click "Fill Demo User" hackathon helper
+// Demo profile used by the 1-click "Fill Demo User" helper
 export const DEMO_USER_PROFILE = {
   fullName: 'Rohan Verma',
   email: 'rohan.verma@example.com',
@@ -34,51 +51,13 @@ export const DEMO_USER_PROFILE = {
 };
 
 /**
- * Formats a number into Indian Rupee currency format (e.g., ₹4,999).
- */
-export function formatINR(amount) {
-  return new Intl.NumberFormat('en-IN', {
-    style: 'currency',
-    currency: 'INR',
-    maximumFractionDigits: 0,
-  }).format(Math.round(amount));
-}
-
-/**
- * Computes itemized cart pricing: subtotal, 18% GST, shipping, and grand total.
- * Keeps discount: 0 for backward compatibility with previously saved orders.
- */
-export function calculateCartTotals(cartItems) {
-  const subtotal = cartItems.reduce(
-    (sum, item) => sum + item.price * item.quantity,
-    0
-  );
-
-  const gst = Math.round(subtotal * GST_RATE);
-
-  // Free shipping when cart is empty or subtotal meets ₹999 threshold
-  const shipping =
-    cartItems.length === 0 || subtotal >= FREE_SHIPPING_THRESHOLD
-      ? 0
-      : STANDARD_SHIPPING_FEE;
-
-  const grandTotal = subtotal + gst + shipping;
-
-  return {
-    subtotal,
-    discount: 0,
-    gst,
-    shipping,
-    grandTotal,
-  };
-}
-
-/**
  * Formats an ISO timestamp into a concise, readable Indian date/time string.
  */
 export function formatTimestamp(isoString) {
   if (!isoString) return '';
-  return new Date(isoString).toLocaleString('en-IN', {
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString('en-IN', {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
@@ -88,12 +67,59 @@ export function formatTimestamp(isoString) {
 }
 
 /**
- * Generates a unique order ID like #ORD-2026-4829.
+ * Generates a unique order ID like #ORD-2026-4829, checking against existing orders.
  */
-export function generateOrderId() {
+export function generateOrderId(existingOrders = []) {
   const year = new Date().getFullYear();
-  const randomDigits = Math.floor(1000 + Math.random() * 9000);
-  return `#ORD-${year}-${randomDigits}`;
+  const existingIds = new Set(existingOrders.map((o) => o?.id));
+  for (let attempt = 0; attempt < 25; attempt++) {
+    const randomDigits = Math.floor(1000 + Math.random() * 9000);
+    const candidate = `#ORD-${year}-${randomDigits}`;
+    if (!existingIds.has(candidate)) {
+      return candidate;
+    }
+  }
+  return `#ORD-${year}-${Date.now().toString().slice(-6)}`;
+}
+
+/**
+ * Sanitizes stored cart items against the live product catalog, removing unknown items
+ * or zero-stock items and clamping quantities to available stock.
+ */
+export function sanitizeCartItems(storedItems, catalog, getStock) {
+  if (!Array.isArray(storedItems) || !Array.isArray(catalog)) return [];
+
+  const catalogById = new Map(catalog.map((p) => [p.id, p]));
+  const merged = new Map();
+
+  for (const rawItem of storedItems) {
+    if (!rawItem?.id) continue;
+    const product = catalogById.get(rawItem.id);
+    if (!product) continue;
+
+    const availableStock =
+      typeof getStock === 'function' ? getStock(product) : product.stock;
+    if (availableStock <= 0) continue;
+
+    const rawQty = Math.floor(Number(rawItem.quantity));
+    if (!Number.isFinite(rawQty) || rawQty <= 0) continue;
+
+    const existingQty = merged.get(product.id)?.quantity || 0;
+    const clampedQty = Math.min(availableStock, existingQty + rawQty);
+
+    merged.set(product.id, {
+      id: product.id,
+      name: product.name,
+      category: product.category,
+      price: product.price,
+      originalPrice: product.originalPrice,
+      image: product.image,
+      stock: availableStock,
+      quantity: clampedQty,
+    });
+  }
+
+  return Array.from(merged.values());
 }
 
 /**
@@ -117,7 +143,8 @@ export function createSampleOrder() {
     id: '#ORD-2026-1042',
     createdAt: twoDaysAgo,
     estimatedDelivery: estimatedDate,
-    currentStageIndex: 2, // Currently at "Shipped" so user can demo advancing to Out for Delivery & Delivered
+    currentStageIndex: 2,
+    cancelled: false,
     stageTimestamps: {
       0: twoDaysAgo,
       1: oneDayAgo,
@@ -138,7 +165,7 @@ export function createSampleOrder() {
         id: 'elec-01',
         name: 'SoundCore Pro ANC Headphones',
         category: 'Electronics',
-        price: 4999,
+        price: 8999,
         quantity: 1,
         image:
           'https://images.unsplash.com/photo-1505740420928-5e560c06d30e?auto=format&fit=crop&w=800&q=80',
@@ -154,178 +181,11 @@ export function createSampleOrder() {
       },
     ],
     pricing: {
-      subtotal: 6498,
+      subtotal: 10498,
       discount: 0,
-      gst: 1170,
+      gst: 1890,
       shipping: 0,
-      grandTotal: 7668,
+      grandTotal: 12388,
     },
   };
-}
-
-/**
- * Computes the Levenshtein edit distance between two lowercase strings.
- * Used for typo-tolerant product search (e.g., "bad" -> "bag", "hedphones" -> "headphones").
- */
-export function levenshteinDistance(a, b) {
-  if (a === b) return 0;
-  if (!a.length) return b.length;
-  if (!b.length) return a.length;
-
-  let prev = Array.from({ length: b.length + 1 }, (_, idx) => idx);
-  let curr = new Array(b.length + 1);
-
-  for (let i = 1; i <= a.length; i++) {
-    curr[0] = i;
-    for (let j = 1; j <= b.length; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      curr[j] = Math.min(
-        prev[j] + 1, // deletion
-        curr[j - 1] + 1, // insertion
-        prev[j - 1] + cost // substitution
-      );
-    }
-    [prev, curr] = [curr, prev];
-  }
-
-  return prev[b.length];
-}
-
-/**
- * Generates simple singular/plural variants for a lowercase search token.
- */
-function getWordVariants(word) {
-  const variants = new Set([word]);
-  if (word.endsWith('ies') && word.length > 4) {
-    variants.add(`${word.slice(0, -3)}y`);
-  }
-  if (word.endsWith('es') && word.length > 3) {
-    variants.add(word.slice(0, -2));
-  }
-  if (word.endsWith('s') && word.length > 2) {
-    variants.add(word.slice(0, -1));
-  } else if (word.length > 2) {
-    variants.add(`${word}s`);
-  }
-  return Array.from(variants);
-}
-
-/**
- * Extracts normalized lowercase alphanumeric word tokens from a string or array.
- */
-function extractSearchWords(input) {
-  const text = Array.isArray(input) ? input.join(' ') : String(input || '');
-  return text.toLowerCase().match(/[a-z0-9]+/g) || [];
-}
-
-/**
- * Evaluates whether a product matches a search query with substring, singular/plural,
- * and Levenshtein fuzzy typo tolerance, returning match status, relevance score, and fuzzy flag.
- */
-export function evaluateProductSearch(product, query) {
-  const tokens = String(query || '')
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .filter(Boolean);
-
-  if (tokens.length === 0) {
-    return { matched: true, score: 0, usedFuzzy: false };
-  }
-
-  const nameLower = product.name.toLowerCase();
-  const primaryText = [
-    product.category,
-    ...(product.tags || []),
-    ...(product.keywords || []),
-  ]
-    .join(' ')
-    .toLowerCase();
-  const secondaryText = [
-    product.shortDescription,
-    product.description,
-    ...(product.highlights || []),
-  ]
-    .join(' ')
-    .toLowerCase();
-
-  const fullText = `${nameLower} ${primaryText} ${secondaryText}`;
-
-  const priorityWords = Array.from(
-    new Set([
-      ...extractSearchWords(product.name),
-      ...extractSearchWords(product.category),
-      ...extractSearchWords(product.tags),
-      ...extractSearchWords(product.keywords),
-    ])
-  );
-  const allWords = Array.from(
-    new Set([...priorityWords, ...extractSearchWords(secondaryText)])
-  );
-
-  let totalScore = 0;
-  let usedFuzzy = false;
-
-  for (const token of tokens) {
-    // 1. Substring match across name, primary metadata, or description
-    if (nameLower.includes(token)) {
-      totalScore += 12;
-      continue;
-    }
-    if (primaryText.includes(token)) {
-      totalScore += 8;
-      continue;
-    }
-    if (secondaryText.includes(token)) {
-      totalScore += 4;
-      continue;
-    }
-
-    // 2. Singular/plural variant match (e.g. "bags" <-> "bag")
-    const variants = getWordVariants(token);
-    const variantHit = variants.find(
-      (v) => v !== token && fullText.includes(v)
-    );
-    if (variantHit) {
-      totalScore += nameLower.includes(variantHit) ? 10 : 6;
-      continue;
-    }
-
-    // 3. Typo-tolerant Levenshtein fuzzy match for words >= 3 chars
-    if (token.length < 3) {
-      return { matched: false, score: 0, usedFuzzy: false };
-    }
-
-    const maxDist = token.length <= 5 ? 1 : 2;
-    let bestFuzzyScore = 0;
-
-    for (const word of allWords) {
-      if (Math.abs(word.length - token.length) > maxDist) continue;
-      const dist = levenshteinDistance(token, word);
-      if (dist <= maxDist) {
-        const isPriority = priorityWords.includes(word);
-        const candidateScore = (isPriority ? 3 : 1) + (maxDist - dist);
-        if (candidateScore > bestFuzzyScore) {
-          bestFuzzyScore = candidateScore;
-        }
-      }
-    }
-
-    if (bestFuzzyScore === 0) {
-      return { matched: false, score: 0, usedFuzzy: false };
-    }
-
-    usedFuzzy = true;
-    totalScore += bestFuzzyScore;
-  }
-
-  return { matched: true, score: totalScore, usedFuzzy };
-}
-
-/**
- * Boolean helper that checks whether a product matches a search query
- * via substring, singular/plural, or typo-tolerant fuzzy matching.
- */
-export function matchesProductSearch(product, query) {
-  return evaluateProductSearch(product, query).matched;
 }
