@@ -13,8 +13,10 @@ import {
   Heart,
   ChevronRight,
 } from 'lucide-react';
-import { getProductFallbackImage } from '../data/products';
+import { PRODUCTS, getProductFallbackImage } from '../data/products';
 import { formatINR } from '../utils/helpers';
+import { getRecommendedProducts } from '../utils/search';
+import ProductRecommendations from './ProductRecommendations';
 
 /**
  * Product Details / Quick-View modal adapting the Stitch desktop 12-column gallery
@@ -26,6 +28,7 @@ export default function ProductQuickViewModal({
   onToggleWishlist,
   onClose,
   onAddToCart,
+  onSelectProduct,
 }) {
   const [quantity, setQuantity] = useState(1);
   const [selectedImageIdx, setSelectedImageIdx] = useState(0);
@@ -465,6 +468,19 @@ export default function ProductQuickViewModal({
               )}
             </div>
           </div>
+
+          <ProductRecommendations
+            compact
+            title="Similar Products"
+            subtitle={`More popular picks matching ${product.category}`}
+            products={getRecommendedProducts(PRODUCTS, {
+              anchorProduct: product,
+              limit: 4,
+            })}
+            onSelectProduct={(nextProduct) => {
+              if (onSelectProduct) onSelectProduct(nextProduct);
+            }}
+          />
         </div>
 
         {/* Mobile Fixed Bottom Action Bar */}

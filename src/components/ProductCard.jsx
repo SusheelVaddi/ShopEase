@@ -109,11 +109,14 @@ export default function ProductCard({
           )}
         </div>
 
-        <h3
-          onClick={() => onQuickView(product)}
-          className="mt-1.5 cursor-pointer font-sans text-sm font-semibold leading-snug text-on-surface transition-colors hover:text-primary line-clamp-2 min-h-[2.5rem]"
-        >
-          {product.name}
+        <h3 className="mt-1.5 min-h-[2.5rem] font-sans text-sm font-semibold leading-snug text-on-surface">
+          <button
+            type="button"
+            onClick={() => onQuickView(product)}
+            className="line-clamp-2 text-left transition-colors hover:text-primary focus:outline-none focus-visible:underline"
+          >
+            {product.name}
+          </button>
         </h3>
 
         {/* Amber Star Rating */}
